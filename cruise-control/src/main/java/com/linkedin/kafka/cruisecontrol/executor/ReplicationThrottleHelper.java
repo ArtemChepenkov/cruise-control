@@ -4,13 +4,13 @@
 
 package com.linkedin.kafka.cruisecontrol.executor;
 
-import com.linkedin.kafka.cruisecontrol.metricsreporter.CruiseControlMetricsUtils;
 import com.linkedin.kafka.cruisecontrol.model.ReplicaPlacementInfo;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.common.config.ConfigResource;
+import org.apache.kafka.common.config.ConfigException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.util.ArrayList;
@@ -42,6 +42,7 @@ class ReplicationThrottleHelper implements AutoCloseable {
   static final String FOLLOWER_REPLICATION_THROTTLED_REPLICAS_CONFIG = "follower.replication.throttled.replicas";
   public static final long CLIENT_REQUEST_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(30);
   static final int RETRIES = 30;
+  private static final long CONFIG_POLL_INTERVAL_NS = TimeUnit.SECONDS.toNanos(1);
 
   private final AdminClient _adminClient;
   private Long _throttleRate;
@@ -282,8 +283,13 @@ class ReplicationThrottleHelper implements AutoCloseable {
   }
 
   private Config getEntityConfigs(ConfigResource cf) throws ExecutionException, InterruptedException, TimeoutException {
+    return getEntityConfigs(cf, TimeUnit.MILLISECONDS.toNanos(CLIENT_REQUEST_TIMEOUT_MS));
+  }
+
+  private Config getEntityConfigs(ConfigResource cf, long timeoutNanos)
+      throws ExecutionException, InterruptedException, TimeoutException {
     Map<ConfigResource, Config> configs = _adminClient.describeConfigs(Collections.singletonList(cf)).all()
-        .get(CLIENT_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        .get(timeoutNanos, TimeUnit.NANOSECONDS);
     return configs.get(cf);
   }
 
@@ -320,6 +326,8 @@ class ReplicationThrottleHelper implements AutoCloseable {
       _adminClient.incrementalAlterConfigs(configs).all()
           .get(CLIENT_REQUEST_TIMEOUT_MS, TimeUnit.MILLISECONDS);
       waitForConfigs(cf, ops);
+    } catch (InterruptedException e) {
+      throw e;
     } catch (Exception e) {
       if (!topicExists(topic)) {
         LOG.debug("Failed to change configs for topic {} since it does not exist", topic);
@@ -430,21 +438,37 @@ class ReplicationThrottleHelper implements AutoCloseable {
     }
   }
 
-  // Retries until we can read the configs changes we just wrote
-  void waitForConfigs(ConfigResource cf, Collection<AlterConfigOp> ops) {
+  // Confirm propagation without exponential pauses or treating a failed read as success.
+  void waitForConfigs(ConfigResource cf, Collection<AlterConfigOp> ops)
+      throws ExecutionException, InterruptedException, TimeoutException {
+    if (_retries <= 0) {
+      throw new ConfigException("Max attempts has to be greater than zero.");
+    }
     // Use HashMap::new instead of Collectors.toMap to allow inserting null values
     Map<String, String> expectedConfigs = ops.stream()
             .collect(HashMap::new, (m, o) -> m.put(o.configEntry().name(), o.configEntry().value()), HashMap::putAll);
-    boolean retryResponse = CruiseControlMetricsUtils.retry(() -> {
-      try {
-        return !configsEqual(getEntityConfigs(cf), expectedConfigs);
-      } catch (ExecutionException | InterruptedException | TimeoutException e) {
-        return false;
+    long startedNanos = System.nanoTime();
+    long budgetNanos = TimeUnit.MILLISECONDS.toNanos(CLIENT_REQUEST_TIMEOUT_MS);
+    for (int attempt = 0; attempt < _retries; attempt++) {
+      if (Thread.interrupted()) {
+        throw new InterruptedException("Interrupted while verifying configs for " + cf);
       }
-    }, _retries);
-    if (!retryResponse) {
-      throw new IllegalStateException("The following configs " + ops + " were not applied to " + cf + " within the time limit");
+      long remainingNanos = budgetNanos - (System.nanoTime() - startedNanos);
+      if (remainingNanos <= 0) {
+        throw new TimeoutException("Timed out verifying configs for " + cf);
+      }
+      if (configsEqual(getEntityConfigs(cf, remainingNanos), expectedConfigs)) {
+        return;
+      }
+      if (attempt + 1 < _retries) {
+        remainingNanos = budgetNanos - (System.nanoTime() - startedNanos);
+        if (remainingNanos <= 0) {
+          throw new TimeoutException("Timed out verifying configs for " + cf);
+        }
+        TimeUnit.NANOSECONDS.sleep(Math.min(CONFIG_POLL_INTERVAL_NS, remainingNanos));
+      }
     }
+    throw new IllegalStateException("The following configs " + ops + " were not applied to " + cf + " within the time limit");
   }
 
   static boolean configsEqual(Config configs, Map<String, String> expectedValues) {
