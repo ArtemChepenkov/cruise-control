@@ -168,6 +168,30 @@ RebalanceEndpoint:
           type: integer
           format: int64
           minimum: 5000
+      - name: recovery_control
+        in: query
+        description: Boolean-only requests use the legacy adaptive throttle when enabled. Explicit V2 mode also requires this flag to be true.
+        schema:
+          type: boolean
+          default: false
+      - name: recovery_control_mode
+        in: query
+        description: Explicit V2 opt-in. Requires recovery_control=true, session and config hash together; execution requires recovery.control.v2.enabled and a compatible V2 source. Cannot be combined with stop_ongoing_execution=true. Dry runs do not fetch observations or acquire control ownership.
+        schema:
+          type: string
+          enum: [COORDINATED, COORDINATED_RATE_ONLY]
+      - name: recovery_control_session
+        in: query
+        description: Active Load Generator session identity. Required together with explicit V2 mode and config hash.
+        schema:
+          type: string
+          minLength: 1
+      - name: recovery_control_config_sha256
+        in: query
+        description: SHA-256 of the canonical normalized control settings and SLO. Required together with explicit V2 mode and session.
+        schema:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
       - name: reason
         in: query
         description: Reason for request.

@@ -7,6 +7,7 @@ package com.linkedin.kafka.cruisecontrol.servlet.parameters;
 import com.linkedin.kafka.cruisecontrol.config.constants.ExecutorConfig;
 import com.linkedin.kafka.cruisecontrol.config.constants.WebServerConfig;
 import com.linkedin.kafka.cruisecontrol.executor.ConcurrencyType;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.ReplicaMovementStrategy;
 import com.linkedin.kafka.cruisecontrol.servlet.CruiseControlEndPoint;
 import com.linkedin.kafka.cruisecontrol.servlet.UserRequestException;
@@ -26,6 +27,10 @@ import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.SKIP_HARD_GOAL_CHECK_PARAM;
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.REPLICA_MOVEMENT_STRATEGIES_PARAM;
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.REPLICATION_THROTTLE_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_MODE_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_SESSION_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_CONFIG_SHA256_PARAM;
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.REVIEW_ID_PARAM;
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.REASON_PARAM;
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.STOP_ONGOING_EXECUTION_PARAM;
@@ -51,6 +56,9 @@ import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils
  *    &amp;ignore_proposal_cache=[true/false]&amp;destination_broker_ids=[id1,id2...]&amp;kafka_assigner=[true/false]
  *    &amp;rebalance_disk=[true/false]&amp;review_id=[id]&amp;get_response_schema=[true/false]
  *    &amp;replication_throttle=[bytes_per_second]&amp;reason=[reason-for-request]
+ *    &amp;recovery_control=[true/false]
+ *    &amp;recovery_control_mode=[COORDINATED/COORDINATED_RATE_ONLY]&amp;recovery_control_session=[load-session]
+ *    &amp;recovery_control_config_sha256=[lowercase-sha256]
  *    &amp;execution_progress_check_interval_ms=[interval_in_ms]&amp;stop_ongoing_execution=[true/false]&amp;fast_mode=[true/false]
  *    &amp;doAs=[user]
  * </pre>
@@ -70,6 +78,10 @@ public class RebalanceParameters extends ProposalsParameters {
     validParameterNames.add(SKIP_HARD_GOAL_CHECK_PARAM);
     validParameterNames.add(REPLICA_MOVEMENT_STRATEGIES_PARAM);
     validParameterNames.add(REPLICATION_THROTTLE_PARAM);
+    validParameterNames.add(RECOVERY_CONTROL_PARAM);
+    validParameterNames.add(RECOVERY_CONTROL_MODE_PARAM);
+    validParameterNames.add(RECOVERY_CONTROL_SESSION_PARAM);
+    validParameterNames.add(RECOVERY_CONTROL_CONFIG_SHA256_PARAM);
     validParameterNames.add(REVIEW_ID_PARAM);
     validParameterNames.add(STOP_ONGOING_EXECUTION_PARAM);
     validParameterNames.addAll(ProposalsParameters.CASE_INSENSITIVE_PARAMETER_NAMES);
@@ -85,6 +97,8 @@ public class RebalanceParameters extends ProposalsParameters {
   protected boolean _skipHardGoalCheck;
   protected ReplicaMovementStrategy _replicaMovementStrategy;
   protected Long _replicationThrottle;
+  protected boolean _recoveryControl;
+  protected CoordinatedSettings.CoordinatedExecutionRequest _coordinatedExecutionRequest;
   protected Integer _reviewId;
   protected String _reason;
   protected boolean _stopOngoingExecution;
@@ -95,6 +109,11 @@ public class RebalanceParameters extends ProposalsParameters {
 
   @Override
   protected void initParameters() throws UnsupportedEncodingException {
+    _coordinatedExecutionRequest = ParameterUtils.coordinatedExecutionRequest(_requestContext);
+    if (_coordinatedExecutionRequest != null && ParameterUtils.stopOngoingExecution(_requestContext)) {
+      throw new UserRequestException("Explicit coordinated control does not support stop_ongoing_execution=true; "
+          + "finish or stop the existing execution before recovery rebalance.");
+    }
     super.initParameters();
     _dryRun = ParameterUtils.getDryRun(_requestContext);
     _concurrentInterBrokerPartitionMovements = ParameterUtils.concurrentMovements(_requestContext, ConcurrencyType.INTER_BROKER_REPLICA);
@@ -109,6 +128,7 @@ public class RebalanceParameters extends ProposalsParameters {
     _destinationBrokerIds = ParameterUtils.destinationBrokerIds(_requestContext);
     boolean twoStepVerificationEnabled = _config.getBoolean(WebServerConfig.TWO_STEP_VERIFICATION_ENABLED_CONFIG);
     _replicationThrottle = ParameterUtils.replicationThrottle(_requestContext, _config);
+    _recoveryControl = ParameterUtils.getBooleanParam(_requestContext, RECOVERY_CONTROL_PARAM, false);
     _reviewId = ParameterUtils.reviewId(_requestContext, twoStepVerificationEnabled);
     _isRebalanceDiskMode = ParameterUtils.isRebalanceDiskMode(_requestContext);
     boolean requestReasonRequired = _config.getBoolean(ExecutorConfig.REQUEST_REASON_REQUIRED_CONFIG);
@@ -166,6 +186,14 @@ public class RebalanceParameters extends ProposalsParameters {
 
   public Long replicationThrottle() {
     return _replicationThrottle;
+  }
+
+  public boolean recoveryControl() {
+    return _recoveryControl;
+  }
+
+  public CoordinatedSettings.CoordinatedExecutionRequest coordinatedExecutionRequest() {
+    return _coordinatedExecutionRequest;
   }
 
   public String reason() {

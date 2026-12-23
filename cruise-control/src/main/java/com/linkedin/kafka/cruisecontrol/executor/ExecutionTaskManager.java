@@ -7,16 +7,22 @@ package com.linkedin.kafka.cruisecontrol.executor;
 import com.codahale.metrics.MetricRegistry;
 import com.linkedin.kafka.cruisecontrol.config.KafkaCruiseControlConfig;
 import com.linkedin.kafka.cruisecontrol.executor.concurrency.ExecutionConcurrencyManager;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.AsyncRecoveryProgressSampler;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.ReplicaMovementStrategy;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.StrategyOptions;
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.Objects;
+import java.util.function.LongSupplier;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.utils.Time;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +50,53 @@ public class ExecutionTaskManager {
   private final ExecutionConcurrencyManager _executionConcurrencyManager;
   private final Set<Integer> _brokersToSkipConcurrencyCheck;
   private boolean _isKafkaAssignerMode;
+  private volatile Integer _confirmedCoordinatedAdmission;
+  private volatile CoordinatedTaskEvents _coordinatedTaskEvents;
+  private LongSupplier _coordinatedEventNanos;
+  private long _coordinatedFirstTaskId = Long.MAX_VALUE;
+  private long _coordinatedLastTaskId = Long.MIN_VALUE;
+
+  /** ADMITTED is a CC gate/IN_PROGRESS transition, not a Kafka acknowledgement or physical copying. */
+  public record CoordinatedTaskEvent(long sequence, long elapsedNanos, String kind, long taskId,
+                                    String topic, int partition, int sourceBroker, List<Integer> targetBrokers,
+                                    int activeBefore, int activeAfter, int actualManagerC, int confirmedAdmissionC,
+                                    int effectiveAdmissionC) {
+    public CoordinatedTaskEvent {
+      targetBrokers = List.copyOf(targetBrokers);
+    }
+  }
+
+  public enum CoordinatedStopCause { USER_REQUEST, INTERNAL }
+
+  /** Same execution-local CC clock as task transitions; beforeSequence is the exclusive pre-stop frontier. */
+  public record CoordinatedStopMark(long elapsedNanos, long beforeSequence, CoordinatedStopCause cause) { }
+
+  /** Bounded diagnostic tail; a collector must retain sequence zero through the finalized frontier to claim completeness. */
+  public record CoordinatedTaskEvents(int schemaVersion, String executionId, String clockId, long monotonicOriginNanos,
+                                     long firstRetainedSequence, long nextSequence, long droppedEvents,
+                                     boolean truncated, boolean finalized, List<CoordinatedTaskEvent> events,
+                                     Integer currentManagerC, Integer currentConfirmedAdmissionC, CoordinatedStopMark stopMark) {
+    public CoordinatedTaskEvents {
+      events = List.copyOf(events);
+    }
+
+    /** Preserve callers which supplied current cap diagnostics before stop marks were added. */
+    public CoordinatedTaskEvents(int schemaVersion, String executionId, String clockId, long monotonicOriginNanos,
+                                 long firstRetainedSequence, long nextSequence, long droppedEvents,
+                                 boolean truncated, boolean finalized, List<CoordinatedTaskEvent> events,
+                                 Integer currentManagerC, Integer currentConfirmedAdmissionC) {
+      this(schemaVersion, executionId, clockId, monotonicOriginNanos, firstRetainedSequence, nextSequence, droppedEvents,
+          truncated, finalized, events, currentManagerC, currentConfirmedAdmissionC, null);
+    }
+
+    /** Preserve callers which only supplied the immutable transition tail. */
+    public CoordinatedTaskEvents(int schemaVersion, String executionId, String clockId, long monotonicOriginNanos,
+                                 long firstRetainedSequence, long nextSequence, long droppedEvents,
+                                 boolean truncated, boolean finalized, List<CoordinatedTaskEvent> events) {
+      this(schemaVersion, executionId, clockId, monotonicOriginNanos, firstRetainedSequence, nextSequence, droppedEvents,
+          truncated, finalized, events, null, null, null);
+    }
+  }
 
   /**
    * The constructor of The Execution task manager.
@@ -61,7 +114,7 @@ public class ExecutionTaskManager {
     _inProgressIntraBrokerReplicaMovementsByBrokerId = new HashMap<>();
     _inProgressPartitionsForInterBrokerMovement = new HashSet<>();
     _executionTaskTracker = new ExecutionTaskTracker(dropwizardMetricRegistry, time);
-    _executionTaskPlanner = new ExecutionTaskPlanner(adminClient, config);
+    _executionTaskPlanner = new ExecutionTaskPlanner(adminClient, config, time);
     _executionConcurrencyManager = new ExecutionConcurrencyManager(config);
     _brokersToSkipConcurrencyCheck = new HashSet<>();
     _isKafkaAssignerMode = false;
@@ -79,7 +132,192 @@ public class ExecutionTaskManager {
                                                                                           ConcurrencyType.INTER_BROKER_REPLICA);
     return _executionTaskPlanner.getInterBrokerReplicaMovementTasks(
         brokersReadyForReplicaMovement, _inProgressPartitionsForInterBrokerMovement,
-        _executionConcurrencyManager.maxClusterInterBrokerPartitionMovements());
+        _confirmedCoordinatedAdmission == null ? _executionConcurrencyManager.maxClusterInterBrokerPartitionMovements()
+            : Math.min(_confirmedCoordinatedAdmission, _executionConcurrencyManager.maxClusterInterBrokerPartitionMovements()));
+  }
+
+  /** Fence admission until the initial V2 profile is confirmed. */
+  public synchronized void enableCoordinatedAdmission() {
+    _confirmedCoordinatedAdmission = 0;
+  }
+
+  /**
+   * Permit only the cap confirmed by the actuator; lower actual caps remain effective immediately.
+   * @param concurrency the confirmed global inter-broker cap
+   */
+  public synchronized void confirmCoordinatedAdmission(int concurrency) {
+    if (_confirmedCoordinatedAdmission == null || concurrency <= 0
+        || concurrency > _executionConcurrencyManager.clusterMovementConcurrency()) {
+      throw new IllegalArgumentException("an enabled V2 scope and positive bounded admission are required");
+    }
+    _confirmedCoordinatedAdmission = concurrency;
+  }
+
+  /** Remove the V2 gate only after verified cleanup, returning to stock admission semantics. */
+  public synchronized void disableCoordinatedAdmission() {
+    finalizeCoordinatedTaskEvents();
+    _confirmedCoordinatedAdmission = null;
+  }
+
+  /**
+   * Read actual global C without TaskManager locking or I/O; no task event is generated by a read.
+   * @return the immutable tail with current owned global caps, or unknown caps after finalization or a concurrent scope change
+   */
+  public CoordinatedTaskEvents coordinatedTaskEvents() {
+    for (int attempt = 0; attempt < 2; attempt++) {
+      var current = _coordinatedTaskEvents;
+      if (current == null || current.finalized()) {
+        return current;
+      }
+      synchronized (_executionConcurrencyManager) {
+        int actual = _executionConcurrencyManager.maxClusterInterBrokerPartitionMovements();
+        Integer confirmed = _confirmedCoordinatedAdmission;
+        if (_coordinatedTaskEvents != current || !Objects.equals(confirmed, _confirmedCoordinatedAdmission)) {
+          continue;
+        }
+        if (confirmed == null) {
+          return current;
+        }
+        return new CoordinatedTaskEvents(current.schemaVersion(), current.executionId(), current.clockId(), current.monotonicOriginNanos(),
+            current.firstRetainedSequence(), current.nextSequence(), current.droppedEvents(), current.truncated(), current.finalized(),
+            current.events(), actual, confirmed, current.stopMark());
+      }
+    }
+    // The stored tail carries unknown current caps: never attach another scope's C after repeated races.
+    return _coordinatedTaskEvents;
+  }
+
+  /**
+   * Start only after the whole plan is registered and before its first admission.
+   * @param executionId the V2 operation identity
+   * @param originNanos the coordinator's unchanged System.nanoTime origin
+   * @param elapsedNanos the same execution-local elapsed clock used by actions and progress
+   */
+  synchronized void beginCoordinatedTaskEvents(String executionId, long originNanos, LongSupplier elapsedNanos) {
+    if (_confirmedCoordinatedAdmission == null || executionId == null || executionId.isBlank()) {
+      throw new IllegalStateException("An enabled V2 execution identity is required for task diagnostics");
+    }
+    if (_coordinatedTaskEvents != null && !_coordinatedTaskEvents.finalized()) {
+      throw new IllegalStateException("The preceding task diagnostic scope has not been finalized");
+    }
+    _coordinatedEventNanos = Objects.requireNonNull(elapsedNanos);
+    var ids = _executionTaskPlanner.remainingInterBrokerReplicaMovements().stream().mapToLong(ExecutionTask::executionId).summaryStatistics();
+    _coordinatedFirstTaskId = ids.getMin();
+    _coordinatedLastTaskId = ids.getMax();
+    _coordinatedTaskEvents = new CoordinatedTaskEvents(1, executionId, executionId + ":coordinated", originNanos,
+        0, 0, 0, false, false, List.of());
+  }
+
+  /**
+   * Publish once under the same monitor as task transitions and the successful Executor stop CAS.
+   * An inactive, foreign or already marked scope cannot acquire or replace a boundary.
+   * @param executionId the reservation owning the current diagnostic scope
+   * @param cause the cause of the winning Executor stop request
+   * @return whether the first stop boundary was recorded for this scope
+   */
+  synchronized boolean recordCoordinatedStop(String executionId, CoordinatedStopCause cause) {
+    var current = _coordinatedTaskEvents;
+    if (current == null || current.finalized() || _coordinatedEventNanos == null
+        || !current.executionId().equals(executionId) || current.stopMark() != null) {
+      return false;
+    }
+    var mark = new CoordinatedStopMark(_coordinatedEventNanos.getAsLong(), current.nextSequence(), Objects.requireNonNull(cause));
+    _coordinatedTaskEvents = new CoordinatedTaskEvents(1, current.executionId(), current.clockId(), current.monotonicOriginNanos(),
+        current.firstRetainedSequence(), current.nextSequence(), current.droppedEvents(), current.truncated(), false,
+        current.events(), null, null, mark);
+    return true;
+  }
+
+  private void finalizeCoordinatedTaskEvents() {
+    var current = _coordinatedTaskEvents;
+    if (current != null && !current.finalized()) {
+      _coordinatedTaskEvents = new CoordinatedTaskEvents(1, current.executionId(), current.clockId(), current.monotonicOriginNanos(),
+          current.firstRetainedSequence(), current.nextSequence(), current.droppedEvents(), current.truncated(), true, current.events(),
+          null, null, current.stopMark());
+      _coordinatedEventNanos = null;
+    }
+  }
+
+  private int coordinatedActiveCount() {
+    return _coordinatedEventNanos == null ? 0 : inExecutionTasks(Set.of(TaskType.INTER_BROKER_REPLICA_ACTION)).size();
+  }
+
+  private void recordCoordinatedTaskEvent(ExecutionTask task, String kind, int activeBefore) {
+    var current = _coordinatedTaskEvents;
+    if (_coordinatedEventNanos == null || current == null || current.finalized()
+        || task.type() != TaskType.INTER_BROKER_REPLICA_ACTION
+        || task.executionId() < _coordinatedFirstTaskId || task.executionId() > _coordinatedLastTaskId) {
+      return;
+    }
+    int actual = _executionConcurrencyManager.maxClusterInterBrokerPartitionMovements();
+    int confirmed = _confirmedCoordinatedAdmission == null ? 0 : _confirmedCoordinatedAdmission;
+    var proposal = task.proposal();
+    var event = new CoordinatedTaskEvent(current.nextSequence(), _coordinatedEventNanos.getAsLong(), kind, task.executionId(),
+        proposal.topicPartition().topic(), proposal.topicPartition().partition(), proposal.oldLeader().brokerId(),
+        proposal.replicasToAdd().stream().map(replica -> replica.brokerId()).sorted().toList(), activeBefore, coordinatedActiveCount(),
+        actual, confirmed, Math.min(actual, confirmed));
+    List<CoordinatedTaskEvent> events = new ArrayList<>(current.events());
+    events.add(event);
+    if (events.size() > 64) {
+      events.remove(0);
+    }
+    long next = current.nextSequence() + 1;
+    long dropped = next - events.size();
+    _coordinatedTaskEvents = new CoordinatedTaskEvents(1, current.executionId(), current.clockId(), current.monotonicOriginNanos(),
+        events.get(0).sequence(), next, dropped, dropped > 0, false, events, null, null, current.stopMark());
+  }
+
+  /**
+   * Select and count a batch atomically with respect to backend global-C updates.
+   * @return admitted tasks already marked in progress; active tasks are never cancelled here
+   */
+  public synchronized List<ExecutionTask> getAndMarkCoordinatedInterBrokerTasks() {
+    if (_confirmedCoordinatedAdmission == null) {
+      throw new IllegalStateException("coordinated admission has not been enabled");
+    }
+    synchronized (_executionConcurrencyManager) {
+      List<ExecutionTask> tasks = getInterBrokerReplicaMovementTasks();
+      markTasksInProgress(tasks);
+      return tasks;
+    }
+  }
+
+  /**
+   * Detach all remaining geometry under the task lock; the worker retains no mutable ExecutionTask.
+   * @param planId stable execution plan identity
+   * @param cluster current cached metadata; no refresh or I/O is performed
+   * @return immutable pending and active movement descriptors
+   */
+  public synchronized AsyncRecoveryProgressSampler.TaskSnapshot coordinatedTaskSnapshot(String planId, Cluster cluster) {
+    Map<Long, ExecutionTask> tasks = new HashMap<>();
+    _executionTaskPlanner.remainingInterBrokerReplicaMovements().forEach(task -> tasks.put(task.executionId(), task));
+    inExecutionTasks(Set.of(TaskType.INTER_BROKER_REPLICA_ACTION)).forEach(task -> tasks.put(task.executionId(), task));
+    List<AsyncRecoveryProgressSampler.Movement> movements = new ArrayList<>();
+    for (ExecutionTask task : tasks.values()) {
+      ExecutionProposal proposal = task.proposal();
+      Node leader = cluster == null ? null : cluster.leaderFor(proposal.topicPartition());
+      int source = leader != null && leader.id() >= 0 ? leader.id() : proposal.oldLeader().brokerId() >= 0
+          ? proposal.oldLeader().brokerId() : proposal.oldReplicas().get(0).brokerId();
+      List<Integer> targets = proposal.replicasToAdd().stream().map(replica -> replica.brokerId()).filter(broker -> broker != source).toList();
+      Long estimated;
+      try {
+        estimated = Math.multiplyExact(proposal.interBrokerDataToMoveInMB(), 1024L * 1024);
+      } catch (ArithmeticException overflow) {
+        estimated = null;
+      }
+      boolean active = task.state() == ExecutionTaskState.IN_PROGRESS || task.state() == ExecutionTaskState.ABORTING;
+      movements.add(new AsyncRecoveryProgressSampler.Movement(task.executionId(), proposal.topicPartition(), source, targets, estimated, active));
+    }
+    return new AsyncRecoveryProgressSampler.TaskSnapshot(planId, movements);
+  }
+
+  /**
+   * Refresh priorities for tasks that are still pending.
+   *
+   * @param strategyOptions current cluster metadata
+   */
+  public synchronized void reorderPendingInterBrokerTasks(StrategyOptions strategyOptions) {
+    _executionTaskPlanner.reorderPendingInterBrokerTasks(strategyOptions);
   }
 
   /**
@@ -169,6 +407,7 @@ public class ExecutionTaskManager {
    */
   public synchronized void markTasksInProgress(List<ExecutionTask> tasks) {
     for (ExecutionTask task : tasks) {
+      int activeBefore = coordinatedActiveCount();
       _executionTaskTracker.markTaskState(task, ExecutionTaskState.IN_PROGRESS);
       switch (task.type()) {
         case INTER_BROKER_REPLICA_ACTION:
@@ -187,6 +426,7 @@ public class ExecutionTaskManager {
         default:
           break;
       }
+      recordCoordinatedTaskEvent(task, "ADMITTED", activeBefore);
     }
   }
 
@@ -196,12 +436,15 @@ public class ExecutionTaskManager {
    * @param task Execution task to mark.
    */
   public synchronized void markTaskDone(ExecutionTask task) {
+    int activeBefore = coordinatedActiveCount();
     if (task.state() == ExecutionTaskState.IN_PROGRESS) {
       _executionTaskTracker.markTaskState(task, ExecutionTaskState.COMPLETED);
       completeTask(task);
+      recordCoordinatedTaskEvent(task, "COMPLETED", activeBefore);
     } else if (task.state() == ExecutionTaskState.ABORTING) {
       _executionTaskTracker.markTaskState(task, ExecutionTaskState.ABORTED);
       completeTask(task);
+      recordCoordinatedTaskEvent(task, "ABORTED", activeBefore);
     }
   }
 
@@ -211,7 +454,9 @@ public class ExecutionTaskManager {
    */
   public synchronized void markTaskAborting(ExecutionTask task) {
     if (task.state() == ExecutionTaskState.IN_PROGRESS) {
+      int activeBefore = coordinatedActiveCount();
       _executionTaskTracker.markTaskState(task, ExecutionTaskState.ABORTING);
+      recordCoordinatedTaskEvent(task, "ABORTING", activeBefore);
     }
   }
 
@@ -221,8 +466,10 @@ public class ExecutionTaskManager {
    */
   public synchronized void markTaskDead(ExecutionTask task) {
     if (task.state() != ExecutionTaskState.DEAD) {
+      int activeBefore = coordinatedActiveCount();
       _executionTaskTracker.markTaskState(task, ExecutionTaskState.DEAD);
       completeTask(task);
+      recordCoordinatedTaskEvent(task, "DEAD", activeBefore);
     }
   }
 
@@ -355,6 +602,7 @@ public class ExecutionTaskManager {
    * Clear the cached task manager state.
    */
   public synchronized void clear() {
+    finalizeCoordinatedTaskEvents();
     _brokersToSkipConcurrencyCheck.clear();
     _inProgressInterBrokerReplicaMovementsByBrokerId.clear();
     _inProgressIntraBrokerReplicaMovementsByBrokerId.clear();

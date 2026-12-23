@@ -173,6 +173,28 @@ RemoveBrokerEndpoint:
           type: integer
           format: int64
           minimum: 1
+      - name: recovery_control
+        in: query
+        description: Only false is accepted here. Recovery control is unsupported for REMOVE_BROKER; use recovery rebalance instead.
+        schema:
+          type: boolean
+          default: false
+      - name: recovery_control_mode
+        in: query
+        description: Unsupported for REMOVE_BROKER, including dry runs. Any explicit V2 marker is rejected before execution; use recovery rebalance instead.
+        schema:
+          type: string
+          enum: [COORDINATED, COORDINATED_RATE_ONLY]
+      - name: recovery_control_session
+        in: query
+        description: Unsupported V2 marker for REMOVE_BROKER; use recovery rebalance instead.
+        schema:
+          type: string
+      - name: recovery_control_config_sha256
+        in: query
+        description: Unsupported V2 marker for REMOVE_BROKER; use recovery rebalance instead.
+        schema:
+          type: string
       - name: get_response_schema
         in: query
         description: Whether to return JSON schema in response header or not.

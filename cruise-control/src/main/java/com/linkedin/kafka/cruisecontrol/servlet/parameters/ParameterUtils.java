@@ -17,6 +17,7 @@ import com.linkedin.kafka.cruisecontrol.config.KafkaCruiseControlConfig;
 import com.linkedin.kafka.cruisecontrol.config.constants.ExecutorConfig;
 import com.linkedin.kafka.cruisecontrol.detector.notifier.KafkaAnomalyType;
 import com.linkedin.kafka.cruisecontrol.executor.ConcurrencyType;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.ReplicaMovementStrategy;
 import com.linkedin.kafka.cruisecontrol.servlet.CruiseControlEndPoint;
 import com.linkedin.kafka.cruisecontrol.servlet.UserRequestException;
@@ -92,6 +93,10 @@ public final class ParameterUtils {
   public static final String THROTTLE_ADDED_BROKER_PARAM = "throttle_added_broker";
   public static final String THROTTLE_REMOVED_BROKER_PARAM = "throttle_removed_broker";
   public static final String REPLICATION_THROTTLE_PARAM = "replication_throttle";
+  public static final String RECOVERY_CONTROL_PARAM = "recovery_control";
+  public static final String RECOVERY_CONTROL_MODE_PARAM = "recovery_control_mode";
+  public static final String RECOVERY_CONTROL_SESSION_PARAM = "recovery_control_session";
+  public static final String RECOVERY_CONTROL_CONFIG_SHA256_PARAM = "recovery_control_config_sha256";
   public static final String IGNORE_PROPOSAL_CACHE_PARAM = "ignore_proposal_cache";
   public static final String USE_READY_DEFAULT_GOALS_PARAM = "use_ready_default_goals";
   public static final String EXECUTION_PROGRESS_CHECK_INTERVAL_MS_PARAM = "execution_progress_check_interval_ms";
@@ -149,6 +154,7 @@ public final class ParameterUtils {
   public static final String PROPOSALS_PARAMETER_OBJECT_CONFIG = "proposals.parameter.object";
   public static final String STATE_PARAMETER_OBJECT_CONFIG = "state.parameter.object";
   public static final String KAFKA_CLUSTER_STATE_PARAMETER_OBJECT_CONFIG = "kafka.cluster.state.parameter.object";
+  public static final String RECOVERY_CONTROL_PARAMETER_OBJECT_CONFIG = "recovery.control.parameter.object";
   public static final String USER_TASKS_PARAMETER_OBJECT_CONFIG = "user.tasks.parameter.object";
   public static final String REVIEW_BOARD_PARAMETER_OBJECT_CONFIG = "review.board.parameter.object";
   public static final String ADD_BROKER_PARAMETER_OBJECT_CONFIG = "add.broker.parameter.object";
@@ -254,6 +260,54 @@ public final class ParameterUtils {
   public static boolean getBooleanParam(CruiseControlRequestContext requestContext, String parameter, boolean defaultIfMissing) {
     String parameterString = caseSensitiveParameterName(requestContext.getParameterMap(), parameter);
     return parameterString == null ? defaultIfMissing : Boolean.parseBoolean(requestContext.getParameter(parameterString));
+  }
+
+  /**
+   * Parse only the explicit V2 tuple; boolean-only requests retain the legacy controller.
+   * @param requestContext the incoming request
+   * @return the session/settings-bound opt-in, or null for the existing protocol
+   */
+  public static CoordinatedSettings.CoordinatedExecutionRequest coordinatedExecutionRequest(CruiseControlRequestContext requestContext) {
+    if (!hasCoordinatedRecoveryParameters(requestContext)) {
+      return null;
+    }
+    String enabled = singleCoordinatedParameter(requestContext, RECOVERY_CONTROL_PARAM);
+    String mode = singleCoordinatedParameter(requestContext, RECOVERY_CONTROL_MODE_PARAM);
+    String session = singleCoordinatedParameter(requestContext, RECOVERY_CONTROL_SESSION_PARAM);
+    String hash = singleCoordinatedParameter(requestContext, RECOVERY_CONTROL_CONFIG_SHA256_PARAM);
+    if (!"true".equalsIgnoreCase(enabled) || mode == null || session == null || hash == null) {
+      throw new UserRequestException("Explicit coordinated control requires recovery_control=true and mode/session/config_sha256 together.");
+    }
+    try {
+      return new CoordinatedSettings.CoordinatedExecutionRequest(CoordinatedSettings.Mode.valueOf(mode), session, hash);
+    } catch (IllegalArgumentException invalid) {
+      throw new UserRequestException("Invalid coordinated recovery request: " + invalid.getMessage());
+    }
+  }
+
+  /**
+   * Detect explicit V2 markers even if the tuple is incomplete.
+   * @param requestContext the incoming request
+   * @return whether any explicit V2 field is present
+   */
+  public static boolean hasCoordinatedRecoveryParameters(CruiseControlRequestContext requestContext) {
+    Map<String, String[]> parameters = requestContext.getParameterMap();
+    return caseSensitiveParameterName(parameters, RECOVERY_CONTROL_MODE_PARAM) != null
+        || caseSensitiveParameterName(parameters, RECOVERY_CONTROL_SESSION_PARAM) != null
+        || caseSensitiveParameterName(parameters, RECOVERY_CONTROL_CONFIG_SHA256_PARAM) != null;
+  }
+
+  private static String singleCoordinatedParameter(CruiseControlRequestContext requestContext, String parameter) {
+    String found = null;
+    for (Map.Entry<String, String[]> entry : requestContext.getParameterMap().entrySet()) {
+      if (parameter.equalsIgnoreCase(entry.getKey())) {
+        if (found != null || entry.getValue() == null || entry.getValue().length != 1) {
+          throw new UserRequestException(parameter + " must occur exactly once.");
+        }
+        found = entry.getKey();
+      }
+    }
+    return found == null ? null : requestContext.getParameter(found);
   }
 
   /**

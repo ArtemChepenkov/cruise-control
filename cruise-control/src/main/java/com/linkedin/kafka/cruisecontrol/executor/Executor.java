@@ -8,6 +8,8 @@ import com.codahale.metrics.Gauge;
 import com.codahale.metrics.MetricRegistry;
 import com.codahale.metrics.Timer;
 import com.google.common.util.concurrent.AtomicDouble;
+import com.linkedin.cruisecontrol.monitor.sampling.aggregator.MetricValues;
+import com.linkedin.cruisecontrol.monitor.sampling.aggregator.ValuesAndExtrapolations;
 import com.linkedin.kafka.cruisecontrol.KafkaCruiseControlUtils;
 import com.linkedin.kafka.cruisecontrol.common.TopicMinIsrCache;
 import com.linkedin.kafka.cruisecontrol.config.KafkaCruiseControlConfig;
@@ -18,14 +20,38 @@ import com.linkedin.kafka.cruisecontrol.detector.AnomalyDetectorManager;
 import com.linkedin.kafka.cruisecontrol.exception.OngoingExecutionException;
 import com.linkedin.kafka.cruisecontrol.executor.concurrency.ConcurrencyAdjustingRecommendation;
 import com.linkedin.kafka.cruisecontrol.executor.concurrency.ExecutionConcurrencyManager;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.AimdThrottleControlPolicy;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.ControlDecision;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.HttpSloMetricsProvider;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryController;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlSettings;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlState;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryProgressSampler;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.SloMetricsProvider;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.ThrottleControlPolicy;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.AsyncRecoveryObservationProvider;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.AsyncRecoveryProgressSampler;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.CoordinatedExecutionRequest;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.PreparedCoordinatedRequest;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedPolicyModel;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryActuator;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlCoordinator;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlOwnershipException;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryResourceSampler;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.ReplicaMovementStrategy;
+import com.linkedin.kafka.cruisecontrol.executor.strategy.RiskAwareReplicaMovementStrategy;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.StrategyOptions;
 import com.linkedin.kafka.cruisecontrol.model.ReplicaPlacementInfo;
 import com.linkedin.kafka.cruisecontrol.monitor.LoadMonitor;
+import com.linkedin.kafka.cruisecontrol.monitor.metricdefinition.KafkaMetricDef;
+import com.linkedin.kafka.cruisecontrol.monitor.sampling.holder.BrokerEntity;
 import com.linkedin.kafka.cruisecontrol.servlet.UserTaskManager;
+import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
@@ -41,6 +67,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
+import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
 import org.apache.kafka.clients.Metadata;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -49,7 +76,6 @@ import org.apache.kafka.clients.admin.DescribeConfigsResult;
 import org.apache.kafka.clients.admin.ElectLeadersResult;
 import org.apache.kafka.clients.admin.PartitionReassignment;
 import org.apache.kafka.common.Cluster;
-import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.internals.ClusterResourceListeners;
@@ -105,6 +131,17 @@ public class Executor {
   private final Semaphore _flipOngoingExecutionMutex;
   private final Semaphore _noOngoingExecutionSemaphore;
   private volatile ExecutorState _executorState;
+  private volatile RecoveryControlState _recoveryControlState;
+  private volatile RecoveryControlCoordinator _coordinatedCoordinator;
+  private volatile String _coordinatedReservationId;
+  private volatile String _coordinatedCleanupFailure;
+  private volatile Integer _coordinatedSafetyCeiling;
+  private volatile PreparedCoordinatedRequest _coordinatedPrepared;
+  private Map<String, Set<String>> _coordinatedTopicReplicas = Map.of();
+  private Set<Integer> _coordinatedBrokers = Set.of();
+  private Set<TopicPartition> _coordinatedPartitions = Set.of();
+  private volatile Cluster _coordinatedExecutionCluster;
+  private final CoordinatedAdmissionWakeup _coordinatedAdmissionWakeup = new CoordinatedAdmissionWakeup();
   private volatile String _uuid;
   private volatile Supplier<String> _reasonSupplier;
   private final ExecutorNotifier _executorNotifier;
@@ -512,6 +549,15 @@ public class Executor {
       _executionConcurrencyManager.reset();
     }
 
+    private synchronized void clearCoordinatedAdjustment() {
+      _started = false;
+      synchronized (_executionConcurrencyManager) {
+        Integer requested = _executionConcurrencyManager.requestedClusterInterBrokerPartitionMovementConcurrency();
+        _executionConcurrencyManager.reset();
+        _executionConcurrencyManager.setClusterInterBrokerPartitionMovementConcurrency(requested);
+      }
+    }
+
     /**
      * Check if concurrency adjuster is started
      * @return true if concurrency adjuster is started.
@@ -539,6 +585,24 @@ public class Executor {
     }
 
     private synchronized void refreshConcurrency(boolean canRunMetricsBasedCheck, ConcurrencyType concurrencyType) {
+      RecoveryControlCoordinator coordinator = _coordinatedCoordinator;
+      if (concurrencyType == ConcurrencyType.INTER_BROKER_REPLICA && _coordinatedReservationId != null) {
+        if (_loadMonitor != null && _stopSignal.get() == NO_STOP_EXECUTION
+            && _executorState.state() == INTER_BROKER_REPLICA_MOVEMENT_TASK_IN_PROGRESS) {
+          ConcurrencyAdjustingRecommendation recommendation = minIsrBasedConcurrency();
+          boolean stop = recommendation.shouldStopExecution();
+          Integer ceiling = recommendation.getBrokersToDecreaseConcurrency().isEmpty() ? null
+              : Math.max(1, _executionConcurrencyManager.maxClusterInterBrokerPartitionMovements() - 1);
+          _coordinatedSafetyCeiling = ceiling;
+          if (coordinator != null) {
+            coordinator.onSafety(new CoordinatedPolicyModel.Safety(false, true, stop, ceiling));
+          }
+          if (stop) {
+            requestCoordinatedStop();
+          }
+        }
+        return;
+      }
       if (canRefreshConcurrency(concurrencyType)) {
         ConcurrencyAdjustingRecommendation concurrencyAdjustingRecommendation = minIsrBasedConcurrency();
 
@@ -748,6 +812,11 @@ public class Executor {
     return _executorState;
   }
 
+  /** @return the adaptive recovery snapshot, or null when no adaptive movement is active */
+  public RecoveryControlState recoveryControlState() {
+    return _recoveryControlState;
+  }
+
   /**
    * Enable or disable concurrency adjuster for the given concurrency type in the executor.
    *
@@ -760,6 +829,9 @@ public class Executor {
    * @return {@code true} if concurrency adjuster was enabled before for the given concurrency type, {@code false} otherwise.
    */
   public Boolean setConcurrencyAdjusterFor(ConcurrencyType concurrencyType, boolean isConcurrencyAdjusterEnabled) {
+    if (concurrencyType == ConcurrencyType.INTER_BROKER_REPLICA) {
+      ensureRecoveryControlsAvailable();
+    }
     if (concurrencyType != ConcurrencyType.INTER_BROKER_REPLICA && concurrencyType != ConcurrencyType.LEADERSHIP_CLUSTER
         && concurrencyType != ConcurrencyType.LEADERSHIP_BROKER) {
       throw new IllegalArgumentException(String.format("Concurrency adjuster for %s is not yet supported.", concurrencyType));
@@ -774,6 +846,7 @@ public class Executor {
    * @return {@code true} if (At/Under)MinISR-based concurrency adjustment was enabled before, {@code false} otherwise.
    */
   public boolean setConcurrencyAdjusterMinIsrCheck(boolean isMinIsrBasedConcurrencyAdjustmentEnabled) {
+    ensureRecoveryControlsAvailable();
     boolean oldValue = _concurrencyAdjusterMinIsrCheckEnabled;
     _concurrencyAdjusterMinIsrCheckEnabled = isMinIsrBasedConcurrencyAdjustmentEnabled;
     return oldValue;
@@ -823,15 +896,143 @@ public class Executor {
                                             String uuid,
                                             boolean isKafkaAssignerMode,
                                             boolean skipInterBrokerReplicaConcurrencyAdjustment) throws OngoingExecutionException {
+    executeProposals(proposals, unthrottledBrokers, removedBrokers, loadMonitor, requestedInterBrokerPartitionMovementConcurrency,
+                     requestedMaxClusterPartitionMovements, requestedIntraBrokerPartitionMovementConcurrency,
+                     requestedClusterLeadershipMovementConcurrency, requestedBrokerLeadershipMovementConcurrency,
+                     requestedExecutionProgressCheckIntervalMs, replicaMovementStrategy, replicationThrottle,
+                     isTriggeredByUserRequest, uuid, isKafkaAssignerMode, skipInterBrokerReplicaConcurrencyAdjustment, false);
+  }
+
+  /**
+   * Initialize proposal execution and start execution.
+   *
+   * @param proposals Proposals to be executed.
+   * @param unthrottledBrokers Brokers that are not throttled in terms of the number of in/out replica movements.
+   * @param removedBrokers Removed brokers, null if no brokers has been removed.
+   * @param loadMonitor Load monitor.
+   * @param requestedInterBrokerPartitionMovementConcurrency The maximum number of concurrent inter-broker partition movements
+   *                                                         per broker(if null, use num.concurrent.partition.movements.per.broker).
+   * @param requestedIntraBrokerPartitionMovementConcurrency The maximum number of concurrent intra-broker partition movements
+   *                                                         (if null, use num.concurrent.intra.broker.partition.movements).
+   * @param requestedMaxClusterPartitionMovements The upper bound of concurrent inter broker partition movements in cluster
+   *                                              (if null, use max.num.cluster.partition.movements).
+   * @param requestedClusterLeadershipMovementConcurrency The maximum number of concurrent leader movements in a cluster
+   *                                               (if null, use num.concurrent.leader.movements).
+   * @param requestedBrokerLeadershipMovementConcurrency The maximum number of concurrent leader movements involved in a broker
+   *                                               (if null, use num.concurrent.leader.movements.per.broker).
+   * @param requestedExecutionProgressCheckIntervalMs The interval between checking and updating the progress of an initiated
+   *                                                  execution (if null, use execution.progress.check.interval.ms).
+   * @param replicaMovementStrategy The strategy used to determine the execution order of generated replica movement tasks.
+   * @param replicationThrottle The replication throttle (bytes/second) to apply to both leaders and followers
+   *                            when executing a proposal (if null, no throttling is applied).
+   * @param isTriggeredByUserRequest Whether the execution is triggered by a user request.
+   * @param uuid UUID of the execution.
+   * @param isKafkaAssignerMode {@code true} if kafka assigner mode, {@code false} otherwise.
+   * @param skipInterBrokerReplicaConcurrencyAdjustment {@code true} to skip auto adjusting concurrency of inter-broker
+   * replica movements even if the concurrency adjuster is enabled, {@code false} otherwise.
+   * @param recoveryControl Whether the current request opts into adaptive throttling.
+   */
+  public synchronized void executeProposals(Collection<ExecutionProposal> proposals,
+                                            Set<Integer> unthrottledBrokers,
+                                            Set<Integer> removedBrokers,
+                                            LoadMonitor loadMonitor,
+                                            Integer requestedInterBrokerPartitionMovementConcurrency,
+                                            Integer requestedMaxClusterPartitionMovements,
+                                            Integer requestedIntraBrokerPartitionMovementConcurrency,
+                                            Integer requestedClusterLeadershipMovementConcurrency,
+                                            Integer requestedBrokerLeadershipMovementConcurrency,
+                                            Long requestedExecutionProgressCheckIntervalMs,
+                                            ReplicaMovementStrategy replicaMovementStrategy,
+                                            Long replicationThrottle,
+                                            boolean isTriggeredByUserRequest,
+                                            String uuid,
+                                            boolean isKafkaAssignerMode,
+                                            boolean skipInterBrokerReplicaConcurrencyAdjustment,
+                                            boolean recoveryControl) throws OngoingExecutionException {
+    executeProposalsInternal(proposals, unthrottledBrokers, removedBrokers, loadMonitor,
+        requestedInterBrokerPartitionMovementConcurrency, requestedMaxClusterPartitionMovements,
+        requestedIntraBrokerPartitionMovementConcurrency, requestedClusterLeadershipMovementConcurrency,
+        requestedBrokerLeadershipMovementConcurrency, requestedExecutionProgressCheckIntervalMs, replicaMovementStrategy,
+        replicationThrottle, isTriggeredByUserRequest, uuid, isKafkaAssignerMode, skipInterBrokerReplicaConcurrencyAdjustment,
+        new RecoveryExecutionOptions(recoveryControl, null));
+  }
+
+  /**
+   * Submit prepared V2 execution without changing existing boolean-only overloads.
+   * @param proposals optimized assignments
+   * @param unthrottledBrokers existing per-broker exemptions
+   * @param removedBrokers optional removal metadata
+   * @param loadMonitor cluster load source
+   * @param requestedInterBrokerPartitionMovementConcurrency static per-broker cap
+   * @param requestedMaxClusterPartitionMovements optional hard operation cap
+   * @param requestedIntraBrokerPartitionMovementConcurrency disk movement cap
+   * @param requestedClusterLeadershipMovementConcurrency cluster leadership cap
+   * @param requestedBrokerLeadershipMovementConcurrency broker leadership cap
+   * @param requestedExecutionProgressCheckIntervalMs existing progress check interval
+   * @param replicaMovementStrategy pending ordering strategy
+   * @param replicationThrottle legacy field; V2 uses source settings
+   * @param isTriggeredByUserRequest whether initiated by a user
+   * @param uuid execution identity
+   * @param isKafkaAssignerMode existing planner mode
+   * @param skipInterBrokerReplicaConcurrencyAdjustment existing adjustment option
+   * @param prepared validated V2 source request
+   */
+  public synchronized void executeProposals(Collection<ExecutionProposal> proposals, Set<Integer> unthrottledBrokers,
+      Set<Integer> removedBrokers, LoadMonitor loadMonitor, Integer requestedInterBrokerPartitionMovementConcurrency,
+      Integer requestedMaxClusterPartitionMovements, Integer requestedIntraBrokerPartitionMovementConcurrency,
+      Integer requestedClusterLeadershipMovementConcurrency, Integer requestedBrokerLeadershipMovementConcurrency,
+      Long requestedExecutionProgressCheckIntervalMs, ReplicaMovementStrategy replicaMovementStrategy, Long replicationThrottle,
+      boolean isTriggeredByUserRequest, String uuid, boolean isKafkaAssignerMode,
+      boolean skipInterBrokerReplicaConcurrencyAdjustment, PreparedCoordinatedRequest prepared) throws OngoingExecutionException {
+    if (prepared == null) {
+      throw new IllegalArgumentException("prepared V2 request is required");
+    }
+    executeProposalsInternal(proposals, unthrottledBrokers, removedBrokers, loadMonitor,
+        requestedInterBrokerPartitionMovementConcurrency, requestedMaxClusterPartitionMovements,
+        requestedIntraBrokerPartitionMovementConcurrency, requestedClusterLeadershipMovementConcurrency,
+        requestedBrokerLeadershipMovementConcurrency, requestedExecutionProgressCheckIntervalMs, replicaMovementStrategy,
+        replicationThrottle, isTriggeredByUserRequest, uuid, isKafkaAssignerMode, skipInterBrokerReplicaConcurrencyAdjustment,
+        new RecoveryExecutionOptions(false, prepared));
+  }
+
+  private void executeProposalsInternal(Collection<ExecutionProposal> proposals, Set<Integer> unthrottledBrokers,
+      Set<Integer> removedBrokers, LoadMonitor loadMonitor, Integer requestedInterBrokerPartitionMovementConcurrency,
+      Integer requestedMaxClusterPartitionMovements, Integer requestedIntraBrokerPartitionMovementConcurrency,
+      Integer requestedClusterLeadershipMovementConcurrency, Integer requestedBrokerLeadershipMovementConcurrency,
+      Long requestedExecutionProgressCheckIntervalMs, ReplicaMovementStrategy replicaMovementStrategy, Long replicationThrottle,
+      boolean isTriggeredByUserRequest, String uuid, boolean isKafkaAssignerMode,
+      boolean skipInterBrokerReplicaConcurrencyAdjustment, RecoveryExecutionOptions recovery) throws OngoingExecutionException {
+    ensureRecoveryControlsAvailable();
     setExecutionMode(isKafkaAssignerMode);
     sanityCheckExecuteProposals(loadMonitor, uuid);
     _skipInterBrokerReplicaConcurrencyAdjustment = skipInterBrokerReplicaConcurrencyAdjustment;
     try {
+      if (recovery.prepared() != null) {
+        if (!_config.getBoolean(ExecutorConfig.RECOVERY_CONTROL_V2_ENABLED_CONFIG)) {
+          throw new IllegalArgumentException("Explicit V2 recovery is disabled; set recovery.control.v2.enabled=true");
+        }
+        int hardMax = _executionTaskManager.getExecutionConcurrencyManager().clusterMovementConcurrency();
+        if (requestedMaxClusterPartitionMovements != null) {
+          hardMax = Math.min(hardMax, requestedMaxClusterPartitionMovements);
+        }
+        recovery.prepared().observation().settings().validate(hardMax);
+        if (proposals.stream().anyMatch(proposal -> !proposal.replicasToMoveBetweenDisksByBroker().isEmpty())) {
+          throw new IllegalArgumentException("Coordinated recovery supports inter-broker movements, not disk rebalancing");
+        }
+        _coordinatedPrepared = recovery.prepared();
+        _coordinatedSafetyCeiling = null;
+        _coordinatedReservationId = uuid;
+        _coordinatedCoordinator = null;
+        _coordinatedExecutionCluster = null;
+        captureCoordinatedPlan(proposals);
+        _executionTaskManager.enableCoordinatedAdmission();
+      }
+      RecoveryController recoveryController = createRecoveryController(_config, _time, uuid, replicationThrottle, recovery.legacy());
       initProposalExecution(proposals, unthrottledBrokers, requestedInterBrokerPartitionMovementConcurrency, requestedMaxClusterPartitionMovements,
                             requestedIntraBrokerPartitionMovementConcurrency, requestedClusterLeadershipMovementConcurrency,
                             requestedBrokerLeadershipMovementConcurrency, requestedExecutionProgressCheckIntervalMs, replicaMovementStrategy,
                             isTriggeredByUserRequest, loadMonitor);
-      startExecution(loadMonitor, null, removedBrokers, replicationThrottle, isTriggeredByUserRequest);
+      startExecution(loadMonitor, null, removedBrokers, replicationThrottle, isTriggeredByUserRequest, recoveryController);
     } catch (Exception e) {
       if (e instanceof OngoingExecutionException) {
         LOG.info("User task {}: Broker removal operation aborted due to ongoing execution", uuid);
@@ -841,6 +1042,169 @@ public class Executor {
       processExecuteProposalsFailure();
       throw e;
     }
+  }
+
+  /**
+   * Validate the explicit source before operation submission, without acquiring the control lease.
+   * @param request the V2 opt-in identity
+   * @return immutable source/settings evidence
+   */
+  public PreparedCoordinatedRequest prepareCoordinatedRecovery(CoordinatedExecutionRequest request) {
+    ensureRecoveryControlsAvailable();
+    if (!_config.getBoolean(ExecutorConfig.RECOVERY_CONTROL_V2_ENABLED_CONFIG)) {
+      throw new IllegalArgumentException("Explicit V2 recovery is disabled; set recovery.control.v2.enabled=true");
+    }
+    String observations = _config.getString(ExecutorConfig.RECOVERY_CONTROL_OBSERVATION_URL_CONFIG);
+    String barriers = _config.getString(ExecutorConfig.RECOVERY_CONTROL_BARRIER_URL_CONFIG);
+    if (observations == null || observations.isBlank() || barriers == null || barriers.isBlank()) {
+      throw new IllegalArgumentException("V2 recovery requires recovery.control.observation.url and recovery.control.barrier.url");
+    }
+    return request.prepare(URI.create(observations), URI.create(barriers), Duration.ofSeconds(5),
+        _executionTaskManager.getExecutionConcurrencyManager().clusterMovementConcurrency());
+  }
+
+  /** @return cached V2 status, including terminal cleanup errors */
+  public CoordinatedPolicyModel.Status coordinatedRecoveryControlState() {
+    RecoveryControlCoordinator coordinator = _coordinatedCoordinator;
+    return coordinator == null ? null : coordinator.status();
+  }
+
+  /** @return the bounded, immutable admission-transition diagnostic, including the terminal tail */
+  public ExecutionTaskManager.CoordinatedTaskEvents coordinatedTaskEvents() {
+    return _executionTaskManager.coordinatedTaskEvents();
+  }
+
+  private void ensureRecoveryControlsAvailable() {
+    if (_coordinatedReservationId != null) {
+      throw new RecoveryControlOwnershipException(_coordinatedReservationId);
+    }
+  }
+
+  private void captureCoordinatedPlan(Collection<ExecutionProposal> proposals) {
+    Map<String, Set<String>> replicas = new HashMap<>();
+    Set<Integer> brokers = new HashSet<>();
+    Set<TopicPartition> partitions = new HashSet<>();
+    for (ExecutionProposal proposal : proposals) {
+      partitions.add(proposal.topicPartition());
+      Set<String> values = replicas.computeIfAbsent(proposal.topic(), ignored -> new HashSet<>());
+      List<ReplicaPlacementInfo> all = new ArrayList<>(proposal.oldReplicas());
+      all.addAll(proposal.newReplicas());
+      for (ReplicaPlacementInfo replica : all) {
+        brokers.add(replica.brokerId());
+        values.add(proposal.partitionId() + ":" + replica.brokerId());
+      }
+    }
+    replicas.replaceAll((topic, values) -> Set.copyOf(values));
+    _coordinatedTopicReplicas = Map.copyOf(replicas);
+    _coordinatedBrokers = Set.copyOf(brokers);
+    _coordinatedPartitions = Set.copyOf(partitions);
+  }
+
+  private record RecoveryExecutionOptions(boolean legacy, PreparedCoordinatedRequest prepared) { }
+
+  static void verifyCoordinatedReassignments(AdminClient admin, Set<TopicPartition> partitions, Duration timeout)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    if (partitions.isEmpty()) {
+      return;
+    }
+    long deadline = System.nanoTime() + timeout.toNanos();
+    while (System.nanoTime() < deadline) {
+      var request = admin.listPartitionReassignments(partitions).reassignments();
+      Map<TopicPartition, PartitionReassignment> ongoing;
+      try {
+        ongoing = request.get(Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+      } catch (InterruptedException | TimeoutException unavailable) {
+        request.cancel(true);
+        throw unavailable;
+      }
+      if (ongoing.keySet().stream().noneMatch(partitions::contains)) {
+        return;
+      }
+      long remaining = deadline - System.nanoTime();
+      if (remaining <= 0) {
+        break;
+      }
+      TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(100)));
+    }
+    throw new TimeoutException("Owned partition reassignments have not settled: " + partitions);
+  }
+
+  static RecoveryController createRecoveryController(KafkaCruiseControlConfig config, Time time, String uuid,
+                                                     Long replicationThrottle, boolean requested) {
+    if (!requested || !config.getBoolean(ExecutorConfig.RECOVERY_CONTROL_ENABLED_CONFIG)) {
+      return null;
+    }
+    KafkaCruiseControlConfig executionConfig = config;
+    if (replicationThrottle != null) {
+      Map<String, Object> originals = config.originals();
+      originals.put(ExecutorConfig.RECOVERY_CONTROL_INITIAL_THROTTLE_CONFIG, replicationThrottle);
+      executionConfig = new KafkaCruiseControlConfig(originals);
+    }
+    // The Load Generator supplies the execution's SLO limits in the first valid metrics response.
+    RecoveryControlSettings settings = RecoveryControlSettings.fromConfig(executionConfig, Double.NaN, Double.NaN);
+    String policyClass = ExecutorConfig.RECOVERY_CONTROL_POLICY_CLASS_CONFIG;
+    ThrottleControlPolicy policy = executionConfig.getClass(policyClass) == null
+        ? new AimdThrottleControlPolicy() : executionConfig.getConfiguredInstance(policyClass, ThrottleControlPolicy.class);
+    String providerClass = ExecutorConfig.RECOVERY_CONTROL_SLO_METRICS_PROVIDER_CLASS_CONFIG;
+    SloMetricsProvider provider;
+    if (executionConfig.getClass(providerClass) == null) {
+      String url = executionConfig.getString(ExecutorConfig.RECOVERY_CONTROL_SLO_URL_CONFIG);
+      if (url == null || url.isBlank()) {
+        throw new IllegalArgumentException("An SLO metrics URL is required for adaptive recovery");
+      }
+      provider = new HttpSloMetricsProvider(time, URI.create(url), settings);
+    } else {
+      provider = executionConfig.getConfiguredInstance(providerClass, SloMetricsProvider.class);
+    }
+    return new RecoveryController(uuid, time, settings, provider, policy);
+  }
+
+  private StrategyOptions movementStrategyOptions(LoadMonitor loadMonitor) {
+    Cluster cluster = _coordinatedReservationId == null ? _metadataClient.refreshMetadata().cluster()
+        : _coordinatedExecutionCluster == null ? refreshExecutionCluster() : _coordinatedExecutionCluster;
+    StrategyOptions.Builder options = new StrategyOptions.Builder(cluster)
+        .minIsrWithTimeByTopic(_topicMinIsrCache.minIsrWithTimeByTopic());
+    String riskStrategy = RiskAwareReplicaMovementStrategy.class.getName();
+    List<String> allowedStrategies = _config.getList(ExecutorConfig.REPLICA_MOVEMENT_STRATEGIES_CONFIG);
+    List<String> defaultStrategies = _config.getList(ExecutorConfig.DEFAULT_REPLICA_MOVEMENT_STRATEGIES_CONFIG);
+    if ((allowedStrategies != null && allowedStrategies.contains(riskStrategy))
+        || (defaultStrategies != null && defaultStrategies.contains(riskStrategy))) {
+      options.brokerLoadRatios(recoveryBrokerCpuRatios(loadMonitor.currentBrokerMetricValues()));
+    }
+    return options.build();
+  }
+
+  private Cluster refreshExecutionCluster() {
+    String reservation = _coordinatedReservationId;
+    if (reservation == null) {
+      return _metadataClient.refreshMetadata().cluster();
+    }
+    Cluster fresh = ExecutorAdminUtils.coordinatedExecutionCluster(_adminClient, _coordinatedPartitions, _config);
+    if (!reservation.equals(_coordinatedReservationId)) {
+      throw new IllegalStateException("Coordinated execution changed while fetching metadata: " + reservation);
+    }
+    _coordinatedExecutionCluster = fresh;
+    return fresh;
+  }
+
+  static Map<Integer, Double> recoveryBrokerCpuRatios(Map<BrokerEntity, ValuesAndExtrapolations> metricsByBroker) {
+    short cpuId = KafkaMetricDef.brokerMetricDef().metricInfo(KafkaMetricDef.CPU_USAGE.name()).id();
+    Map<Integer, Double> ratios = new HashMap<>();
+    for (Map.Entry<BrokerEntity, ValuesAndExtrapolations> entry : metricsByBroker.entrySet()) {
+      ValuesAndExtrapolations metrics = entry.getValue();
+      if (metrics == null || !metrics.extrapolations().isEmpty()) {
+        continue;
+      }
+      MetricValues cpu = metrics.metricValues().valuesFor(cpuId);
+      if (cpu == null || cpu.length() == 0) {
+        continue;
+      }
+      double ratio = cpu.latest();
+      if (Double.isFinite(ratio) && ratio >= 0.0 && ratio <= 1.0) {
+        ratios.put(entry.getKey().brokerId(), ratio);
+      }
+    }
+    return ratios;
   }
 
   private void sanityCheckExecuteProposals(LoadMonitor loadMonitor, String uuid) throws OngoingExecutionException {
@@ -874,16 +1238,16 @@ public class Executor {
     _executorState = ExecutorState.initializeProposalExecution(_uuid, _reasonSupplier.get(), recentlyDemotedBrokers(),
                                                                recentlyRemovedBrokers(), isTriggeredByUserRequest);
     _executionTaskManager.setExecutionModeForTaskTracker(_isKafkaAssignerMode);
-    // Get a snapshot of (1) cluster and (2) minIsr with time by topic name.
-    StrategyOptions strategyOptions = new StrategyOptions.Builder(_metadataClient.refreshMetadata().cluster())
-        .minIsrWithTimeByTopic(_topicMinIsrCache.minIsrWithTimeByTopic()).build();
-    _executionTaskManager.addExecutionProposals(proposals, brokersToSkipConcurrencyCheck, strategyOptions, replicaMovementStrategy);
+    _executionTaskManager.addExecutionProposals(proposals, brokersToSkipConcurrencyCheck, movementStrategyOptions(loadMonitor),
+                                                 replicaMovementStrategy);
     _concurrencyAdjuster.initAdjustment(loadMonitor,
                                         requestedInterBrokerPartitionMovementConcurrency,
                                         requestedIntraBrokerPartitionMovementConcurrency,
                                         requestedClusterLeadershipMovementConcurrency,
                                         requestedBrokerLeadershipMovementConcurrency);
-    setRequestedMaxInterBrokerPartitionMovements(requestedMaxInterBrokerPartitionMovements);
+    if (_coordinatedPrepared == null) {
+      setRequestedMaxInterBrokerPartitionMovements(requestedMaxInterBrokerPartitionMovements);
+    }
     setRequestedExecutionProgressCheckIntervalMs(requestedExecutionProgressCheckIntervalMs);
   }
 
@@ -924,7 +1288,7 @@ public class Executor {
       initProposalExecution(proposals, demotedBrokers, concurrentSwaps, null, 0,
                             requestedClusterLeadershipMovementConcurrency, requestedBrokerLeadershipMovementConcurrency,
                             requestedExecutionProgressCheckIntervalMs, replicaMovementStrategy, isTriggeredByUserRequest, loadMonitor);
-      startExecution(loadMonitor, demotedBrokers, null, replicationThrottle, isTriggeredByUserRequest);
+      startExecution(loadMonitor, demotedBrokers, null, replicationThrottle, isTriggeredByUserRequest, null);
     } catch (Exception e) {
       processExecuteProposalsFailure();
       throw e;
@@ -938,6 +1302,9 @@ public class Executor {
    * @param concurrencyType The type of concurrency for which the requested movement concurrency will be set.
    */
   public synchronized void setExecutionConcurrencyForAllBrokersOrCluster(Integer concurrency, ConcurrencyType concurrencyType) {
+    if (concurrencyType == ConcurrencyType.INTER_BROKER_REPLICA) {
+      ensureRecoveryControlsAvailable();
+    }
     _executionTaskManager.getExecutionConcurrencyManager().setExecutionConcurrencyForAllBrokersOrCluster(concurrency, concurrencyType);
   }
 
@@ -949,6 +1316,9 @@ public class Executor {
    * @param concurrencyType The type of concurrency for which the requested movement concurrency will be set.
    */
   public synchronized void setExecutionConcurrencyForBroker(int brokerId, Integer concurrency, ConcurrencyType concurrencyType) {
+    if (concurrencyType == ConcurrencyType.INTER_BROKER_REPLICA) {
+      ensureRecoveryControlsAvailable();
+    }
     _executionTaskManager.getExecutionConcurrencyManager().setExecutionConcurrencyForBroker(brokerId, concurrency, concurrencyType);
   }
 
@@ -959,6 +1329,7 @@ public class Executor {
    *                                                         per cluster.
    */
   public void setRequestedMaxInterBrokerPartitionMovements(Integer requestedMaxInterBrokerPartitionMovements) {
+    ensureRecoveryControlsAvailable();
     _executionTaskManager.getExecutionConcurrencyManager().
         setClusterInterBrokerPartitionMovementConcurrency(requestedMaxInterBrokerPartitionMovements);
   }
@@ -1006,12 +1377,14 @@ public class Executor {
    * @param replicationThrottle The replication throttle (bytes/second) to apply to both leaders and followers
    *                            while moving partitions (if null, no throttling is applied).
    * @param isTriggeredByUserRequest Whether the execution is triggered by a user request.
+   * @param recoveryController The adaptive controller for this execution, or null for fixed throttling.
    */
   private void startExecution(LoadMonitor loadMonitor,
                               Collection<Integer> demotedBrokers,
                               Collection<Integer> removedBrokers,
                               Long replicationThrottle,
-                              boolean isTriggeredByUserRequest) throws OngoingExecutionException {
+                              boolean isTriggeredByUserRequest,
+                              RecoveryController recoveryController) throws OngoingExecutionException {
     _executionStoppedByUser.set(false);
     sanityCheckOngoingMovement();
 
@@ -1046,7 +1419,8 @@ public class Executor {
       _numExecutionStartedInNonKafkaAssignerMode.incrementAndGet();
     }
     _proposalExecutor.execute(
-        new ProposalExecutionRunnable(loadMonitor, demotedBrokers, removedBrokers, replicationThrottle, isTriggeredByUserRequest));
+        new ProposalExecutionRunnable(loadMonitor, demotedBrokers, removedBrokers, replicationThrottle,
+                                      isTriggeredByUserRequest, recoveryController));
   }
 
   /**
@@ -1070,8 +1444,7 @@ public class Executor {
       boolean hasOngoingIntraBrokerReplicaMovement;
       try {
         hasOngoingIntraBrokerReplicaMovement =
-            hasOngoingIntraBrokerReplicaMovement(_metadataClient.cluster().nodes().stream().mapToInt(Node::id).boxed()
-                                                                .collect(Collectors.toSet()), _adminClient, _config);
+            hasOngoingIntraBrokerReplicaMovement(liveBrokerIdsForMovementCheck(_adminClient, _config), _adminClient, _config);
       } catch (TimeoutException | InterruptedException | ExecutionException e) {
         // This may indicate transient (e.g. network) issues.
         throw new IllegalStateException("Failed to retrieve if there are already ongoing intra-broker replica reassignments.", e);
@@ -1083,6 +1456,12 @@ public class Executor {
   }
 
   private void processExecuteProposalsFailure() {
+    if (_coordinatedPrepared != null && _coordinatedCoordinator == null) {
+      _executionTaskManager.disableCoordinatedAdmission();
+      _coordinatedPrepared = null;
+      _coordinatedReservationId = null;
+      _coordinatedExecutionCluster = null;
+    }
     _executionTaskManager.clear();
     _uuid = null;
     _reasonSupplier = null;
@@ -1099,6 +1478,7 @@ public class Executor {
    */
   public synchronized void setGeneratingProposalsForExecution(String uuid, Supplier<String> reasonSupplier, boolean isTriggeredByUserRequest)
       throws OngoingExecutionException {
+    ensureRecoveryControlsAvailable();
     ExecutorState.State currentExecutorState = _executorState.state();
     if (currentExecutorState != NO_TASK_IN_PROGRESS) {
       throw new OngoingExecutionException(String.format("Cannot generate proposals while the executor is in %s state.", currentExecutorState));
@@ -1143,7 +1523,7 @@ public class Executor {
    * @param stopExternalAgent Whether to stop ongoing execution started by external agents.
    */
   public synchronized void userTriggeredStopExecution(boolean stopExternalAgent) {
-    if (stopExecution()) {
+    if (requestCoordinatedStop(ExecutionTaskManager.CoordinatedStopCause.USER_REQUEST)) {
       LOG.info("User task {}: User requested to stop the ongoing proposal execution.", _uuid);
       _numExecutionStoppedByUser.incrementAndGet();
       _executionStoppedByUser.set(true);
@@ -1162,12 +1542,31 @@ public class Executor {
    * @return {@code true} if the flag to stop the execution is set after the call (i.e. was not set already), {@code false} otherwise.
    */
   private synchronized boolean stopExecution() {
-    if (_stopSignal.compareAndSet(NO_STOP_EXECUTION, STOP_EXECUTION)) {
-      _numExecutionStopped.incrementAndGet();
-      _executionTaskManager.setStopRequested();
-      return true;
+    return requestCoordinatedStop();
+  }
+
+  private boolean requestCoordinatedStop() {
+    return requestCoordinatedStop(ExecutionTaskManager.CoordinatedStopCause.INTERNAL);
+  }
+
+  private boolean requestCoordinatedStop(ExecutionTaskManager.CoordinatedStopCause cause) {
+    // A task transition seeing STOP must wait until the winning CAS has published its boundary.
+    synchronized (_executionTaskManager) {
+      if (!_stopSignal.compareAndSet(NO_STOP_EXECUTION, STOP_EXECUTION)) {
+        return false;
+      }
+      if (_coordinatedReservationId != null) {
+        _executionTaskManager.recordCoordinatedStop(_coordinatedReservationId, cause);
+      }
     }
-    return false;
+    RecoveryControlCoordinator coordinator = _coordinatedCoordinator;
+    if (_coordinatedReservationId != null && coordinator != null) {
+      coordinator.onSafety(new CoordinatedPolicyModel.Safety(true, true, false, null));
+      _coordinatedAdmissionWakeup.confirmed();
+    }
+    _numExecutionStopped.incrementAndGet();
+    _executionTaskManager.setStopRequested();
+    return true;
   }
 
   /**
@@ -1295,11 +1694,34 @@ public class Executor {
    * Note that once the thread for {@link ProposalExecutionRunnable} is submitted for running, the variable
    * _executionTaskManager can only be written within this inner class, but not from the outer Executor class.
    */
+  /** Versioned wakeups preserve a confirmation which arrives before the worker starts waiting. */
+  static final class CoordinatedAdmissionWakeup {
+    private long _revision;
+
+    synchronized long revision() {
+      return _revision;
+    }
+
+    synchronized void confirmed() {
+      _revision++;
+      notifyAll();
+    }
+
+    synchronized void await(long revision, long timeoutMs) throws InterruptedException {
+      if (_revision == revision && timeoutMs > 0) {
+        wait(timeoutMs);
+      }
+    }
+  }
+
   private class ProposalExecutionRunnable implements Runnable {
+    private long _coordinatedAdmissionSeen;
     private final LoadMonitor _loadMonitor;
     private final Set<Integer> _recentlyDemotedBrokers;
     private final Set<Integer> _recentlyRemovedBrokers;
     private final Long _replicationThrottle;
+    private final RecoveryController _recoveryController;
+    private final RecoveryProgressSampler _recoveryProgressSampler;
     private Throwable _executionException;
     private final boolean _isTriggeredByUserRequest;
     private long _lastSlowTaskReportingTimeMs;
@@ -1314,7 +1736,8 @@ public class Executor {
                               Collection<Integer> demotedBrokers,
                               Collection<Integer> removedBrokers,
                               Long replicationThrottle,
-                              boolean isTriggeredByUserRequest) {
+                              boolean isTriggeredByUserRequest,
+                              RecoveryController recoveryController) {
       _loadMonitor = loadMonitor;
       _demotedBrokers = demotedBrokers;
       _removedBrokers = removedBrokers;
@@ -1349,6 +1772,8 @@ public class Executor {
       _recentlyDemotedBrokers = recentlyDemotedBrokers();
       _recentlyRemovedBrokers = recentlyRemovedBrokers();
       _replicationThrottle = replicationThrottle;
+      _recoveryController = recoveryController;
+      _recoveryProgressSampler = recoveryController == null ? null : new RecoveryProgressSampler(_adminClient, _executionTaskManager, _time);
       _isTriggeredByUserRequest = isTriggeredByUserRequest;
       _lastSlowTaskReportingTimeMs = -1L;
       if (_removedBrokers != null && !_removedBrokers.isEmpty()) {
@@ -1535,6 +1960,10 @@ public class Executor {
     }
 
     private void clearCompletedExecution() {
+      if (_coordinatedPrepared != null && _coordinatedCoordinator == null && _coordinatedCleanupFailure == null) {
+        _executionTaskManager.disableCoordinatedAdmission();
+        _coordinatedReservationId = null;
+      }
       _executionTaskManager.clear();
       _uuid = null;
       _reasonSupplier = null;
@@ -1545,7 +1974,17 @@ public class Executor {
       _executionStoppedByUser.set(false);
       // Ensure that sampling mode is adjusted properly to continue collecting partition metrics after execution.
       _loadMonitor.setSamplingMode(ALL);
-      _concurrencyAdjuster.clearAdjustment();
+      if (_coordinatedPrepared == null) {
+        _concurrencyAdjuster.clearAdjustment();
+      } else {
+        // The ordinary reset must not overwrite an operator's C or the lease's restored nullable override.
+        _concurrencyAdjuster.clearCoordinatedAdjustment();
+        _coordinatedPrepared = null;
+      }
+      _coordinatedTopicReplicas = Map.of();
+      _coordinatedBrokers = Set.of();
+      _coordinatedPartitions = Set.of();
+      _coordinatedExecutionCluster = null;
     }
 
     private void updateOngoingExecutionState() {
@@ -1604,54 +2043,205 @@ public class Executor {
       }
     }
 
+    private void rollbackFailedRecovery(Exception failure) {
+      List<ExecutionTask> active = new ArrayList<>(inExecutionTasks());
+      if (active.isEmpty()) {
+        return;
+      }
+      try {
+        stopExecution();
+        active.forEach(_executionTaskManager::markTaskDead);
+        handleDeadInterBrokerReplicaTasks(Collections.emptyList(), active);
+        updateOngoingExecutionState();
+      } catch (InterruptedException | ExecutionException | TimeoutException | RuntimeException rollbackFailure) {
+        failure.addSuppressed(rollbackFailure);
+      }
+    }
+
+    private void startCoordinatedRecovery(Set<Integer> deadBrokers)
+        throws InterruptedException, ExecutionException, TimeoutException {
+      CoordinatedSettings settings = _coordinatedPrepared.observation().settings();
+      var request = _coordinatedPrepared.request();
+      long origin = System.nanoTime();
+      LongSupplier elapsed = () -> System.nanoTime() - origin;
+      var provider = new AsyncRecoveryObservationProvider(
+          URI.create(_config.getString(ExecutorConfig.RECOVERY_CONTROL_OBSERVATION_URL_CONFIG)),
+          URI.create(_config.getString(ExecutorConfig.RECOVERY_CONTROL_BARRIER_URL_CONFIG)), request.loadSessionId(), request.controlHash(),
+          settings.observation().fastPeriod(), Duration.ofSeconds(5), elapsed);
+      var progress = new AsyncRecoveryProgressSampler(_adminClient, settings.observation().fastPeriod(), elapsed);
+      String resourceUrl = _config.getString(ExecutorConfig.RECOVERY_CONTROL_RESOURCE_URL_CONFIG);
+      RecoveryResourceSampler resources = null;
+      RecoveryActuator actuator = null;
+      try {
+        resources = new RecoveryResourceSampler(resourceUrl == null || resourceUrl.isBlank() ? null : URI.create(resourceUrl),
+            request.loadSessionId(), settings.observation().fastPeriod(), settings.observation().maxSnapshotAge(), elapsed);
+        Set<Integer> brokers = new HashSet<>(_coordinatedBrokers);
+        brokers.removeAll(deadBrokers);
+        var backend = new RecoveryActuator.KafkaBackend(_adminClient, _executionTaskManager.getExecutionConcurrencyManager(),
+            new RecoveryActuator.FlagAccess() {
+              @Override
+              public Map<String, Boolean> snapshot() {
+                return Map.of("interBrokerMetrics", _concurrencyAdjusterEnabled.get(ConcurrencyType.INTER_BROKER_REPLICA));
+              }
+
+              @Override
+              public void set(String name, boolean enabled) {
+                if (!"interBrokerMetrics".equals(name)) {
+                  throw new IllegalArgumentException("Unsupported V2 flag: " + name);
+                }
+                _concurrencyAdjusterEnabled.put(ConcurrencyType.INTER_BROKER_REPLICA, enabled);
+              }
+            }, brokers, _coordinatedTopicReplicas, Set.of("interBrokerMetrics"));
+        actuator = new RecoveryActuator(_uuid, backend, Duration.ofSeconds(5), elapsed);
+        _coordinatedCoordinator = new RecoveryControlCoordinator(provider, progress, resources, actuator, elapsed,
+            Executor.this::requestCoordinatedStop, cap -> {
+              _executionTaskManager.confirmCoordinatedAdmission(cap);
+              _coordinatedAdmissionWakeup.confirmed();
+            });
+        _executionTaskManager.beginCoordinatedTaskEvents(_uuid, origin, elapsed);
+        _coordinatedCoordinator.onSafety(new CoordinatedPolicyModel.Safety(_stopSignal.get() != NO_STOP_EXECUTION,
+            true, false, _coordinatedSafetyCeiling));
+        publishCoordinatedTasks();
+        _coordinatedCoordinator.start(_uuid, settings).get(20, TimeUnit.SECONDS);
+      } catch (InterruptedException | ExecutionException | TimeoutException | RuntimeException failure) {
+        if (_coordinatedCoordinator == null) {
+          provider.close();
+          progress.close();
+          if (resources != null) {
+            resources.close();
+          }
+          if (actuator != null) {
+            actuator.close();
+          }
+        }
+        throw failure;
+      }
+    }
+
+    private void publishCoordinatedTasks() {
+      RecoveryControlCoordinator coordinator = _coordinatedCoordinator;
+      if (coordinator != null && _coordinatedReservationId != null) {
+        coordinator.publishTasks(_executionTaskManager.coordinatedTaskSnapshot(_uuid, _coordinatedExecutionCluster));
+      }
+    }
+
+    private void finishCoordinatedRecovery() throws InterruptedException, ExecutionException, TimeoutException {
+      RecoveryControlCoordinator coordinator = _coordinatedCoordinator;
+      if (coordinator == null) {
+        _executionTaskManager.disableCoordinatedAdmission();
+        _coordinatedReservationId = null;
+        return;
+      }
+      try {
+        verifyCoordinatedReassignments(_adminClient, _coordinatedPartitions, Duration.ofSeconds(5));
+      } catch (InterruptedException | ExecutionException | TimeoutException unverified) {
+        _coordinatedCleanupFailure = "MOVEMENT_CANCELLATION_UNCONFIRMED: " + unverified;
+        coordinator.failCleanup(_coordinatedCleanupFailure);
+        LOG.error("V2 cleanup for {} retains its controls: {}", _uuid, _coordinatedCleanupFailure);
+        throw unverified;
+      }
+      try {
+        coordinator.stop().get(10, TimeUnit.SECONDS);
+        _executionTaskManager.disableCoordinatedAdmission();
+        _coordinatedReservationId = null;
+        _coordinatedCleanupFailure = null;
+      } catch (InterruptedException | ExecutionException | TimeoutException failure) {
+        _coordinatedCleanupFailure = failure.toString();
+        LOG.error("V2 cleanup for {} is not verified; new operations remain blocked: {}", _uuid, _coordinatedCleanupFailure);
+        throw failure;
+      }
+      if (coordinator.failed()) {
+        throw new ExecutionException("Coordinated recovery failed: " + coordinator.status().lastDecisionReason(), null);
+      }
+    }
+
     private void interBrokerMoveReplicas() throws InterruptedException, ExecutionException, TimeoutException {
       Set<Integer> currentDeadBrokersWithReplicas = _loadMonitor.deadBrokersWithReplicas(MAX_METADATA_WAIT_MS);
-      ReplicationThrottleHelper throttleHelper = new ReplicationThrottleHelper(_adminClient, _replicationThrottle,
-          currentDeadBrokersWithReplicas);
+      Long initialThrottle = _replicationThrottle;
+      if (_recoveryController != null) {
+        initialThrottle = _recoveryController.state().currentThrottleBytesPerSecond();
+      }
+      if (_coordinatedPrepared != null) {
+        initialThrottle = null;
+      }
       int numTotalPartitionMovements = _executionTaskManager.numRemainingInterBrokerPartitionMovements();
       long totalDataToMoveInMB = _executionTaskManager.remainingInterBrokerDataToMoveInMB();
       long startTime = System.currentTimeMillis();
       LOG.info("User task {}: Starting {} inter-broker partition movements.", _uuid, numTotalPartitionMovements);
 
-      int partitionsToMove = numTotalPartitionMovements;
-      // Exhaust all the pending partition movements.
-      while ((partitionsToMove > 0 || !inExecutionTasks().isEmpty()) && _stopSignal.get() == NO_STOP_EXECUTION) {
-        // Get tasks to execute.
-        List<ExecutionTask> tasksToExecute = _executionTaskManager.getInterBrokerReplicaMovementTasks();
-        LOG.info("User task {}: Executor will execute {} task(s)", _uuid, tasksToExecute.size());
+      try (ReplicationThrottleHelper throttleHelper = new ReplicationThrottleHelper(_adminClient, initialThrottle,
+                                                                                     currentDeadBrokersWithReplicas)) {
+        try {
+          if (_coordinatedPrepared != null && numTotalPartitionMovements > 0 && _stopSignal.get() == NO_STOP_EXECUTION) {
+            startCoordinatedRecovery(currentDeadBrokersWithReplicas);
+          }
+          int partitionsToMove = numTotalPartitionMovements;
+          // Exhaust all the pending partition movements.
+          while ((partitionsToMove > 0 || !inExecutionTasks().isEmpty()) && _stopSignal.get() == NO_STOP_EXECUTION) {
+            _executionTaskManager.reorderPendingInterBrokerTasks(movementStrategyOptions(_loadMonitor));
+            // Get tasks to execute.
+            _coordinatedAdmissionSeen = _coordinatedAdmissionWakeup.revision();
+            List<ExecutionTask> tasksToExecute = _coordinatedPrepared == null
+                ? _executionTaskManager.getInterBrokerReplicaMovementTasks() : _executionTaskManager.getAndMarkCoordinatedInterBrokerTasks();
+            LOG.info("User task {}: Executor will execute {} task(s)", _uuid, tasksToExecute.size());
 
-        AlterPartitionReassignmentsResult result = null;
-        if (!tasksToExecute.isEmpty()) {
-          throttleHelper.setThrottles(tasksToExecute.stream().map(ExecutionTask::proposal).collect(Collectors.toList()));
-          // Execute the tasks.
-          _executionTaskManager.markTasksInProgress(tasksToExecute);
-          result = ExecutionUtils.submitReplicaReassignmentTasks(_adminClient, tasksToExecute);
+            AlterPartitionReassignmentsResult result = null;
+            if (!tasksToExecute.isEmpty()) {
+              throttleHelper.setThrottles(tasksToExecute.stream().map(ExecutionTask::proposal).collect(Collectors.toList()));
+              if (_recoveryController != null) {
+                _recoveryControlState = _recoveryController.state();
+              }
+              // Execute the tasks.
+              if (_coordinatedPrepared == null) {
+                _executionTaskManager.markTasksInProgress(tasksToExecute);
+              }
+              publishCoordinatedTasks();
+              for (ExecutionTask task : tasksToExecute) {
+                LOG.info("User task {}: Starting inter-broker task {}", _uuid, task);
+              }
+              result = ExecutionUtils.submitReplicaReassignmentTasks(_adminClient, tasksToExecute);
+            }
+            // Wait indefinitely for partition movements to finish.
+            List<ExecutionTask> completedTasks = waitForInterBrokerReplicaTasksToFinish(result, throttleHelper);
+            publishCoordinatedTasks();
+            partitionsToMove = _executionTaskManager.numRemainingInterBrokerPartitionMovements();
+            int numFinishedPartitionMovements = _executionTaskManager.numFinishedInterBrokerPartitionMovements();
+            long finishedDataMovementInMB = _executionTaskManager.finishedInterBrokerDataMovementInMB();
+            updatePartitionMovementMetrics(numFinishedPartitionMovements, finishedDataMovementInMB, System.currentTimeMillis() - startTime);
+            LOG.info("User task {}: {}/{} ({}%) inter-broker partition movements completed. {}/{} ({}%) MB have been moved.",
+                     _uuid,
+                     numFinishedPartitionMovements, numTotalPartitionMovements,
+                     String.format("%.2f", numFinishedPartitionMovements * UNIT_INTERVAL_TO_PERCENTAGE / numTotalPartitionMovements),
+                     finishedDataMovementInMB, totalDataToMoveInMB,
+                     totalDataToMoveInMB == 0 ? 100 : String.format("%.2f", finishedDataMovementInMB * UNIT_INTERVAL_TO_PERCENTAGE
+                                                                            / totalDataToMoveInMB));
+            List<ExecutionTask> inProgressTasks = tasksToExecute.stream()
+                .filter(t -> t.state() == ExecutionTaskState.IN_PROGRESS)
+                .collect(Collectors.toList());
+            inProgressTasks.addAll(inExecutionTasks());
+
+            throttleHelper.clearThrottles(completedTasks, inProgressTasks);
+          }
+        } catch (InterruptedException | ExecutionException | TimeoutException | RuntimeException failure) {
+          if (_recoveryController != null || _coordinatedPrepared != null) {
+            rollbackFailedRecovery(failure);
+          }
+          throw failure;
         }
-        // Wait indefinitely for partition movements to finish.
-        List<ExecutionTask> completedTasks = waitForInterBrokerReplicaTasksToFinish(result);
-        partitionsToMove = _executionTaskManager.numRemainingInterBrokerPartitionMovements();
-        int numFinishedPartitionMovements = _executionTaskManager.numFinishedInterBrokerPartitionMovements();
-        long finishedDataMovementInMB = _executionTaskManager.finishedInterBrokerDataMovementInMB();
-        updatePartitionMovementMetrics(numFinishedPartitionMovements, finishedDataMovementInMB, System.currentTimeMillis() - startTime);
-        LOG.info("User task {}: {}/{} ({}%) inter-broker partition movements completed. {}/{} ({}%) MB have been moved.",
-                 _uuid,
-                 numFinishedPartitionMovements, numTotalPartitionMovements,
-                 String.format("%.2f", numFinishedPartitionMovements * UNIT_INTERVAL_TO_PERCENTAGE / numTotalPartitionMovements),
-                 finishedDataMovementInMB, totalDataToMoveInMB,
-                 totalDataToMoveInMB == 0 ? 100 : String.format("%.2f", finishedDataMovementInMB * UNIT_INTERVAL_TO_PERCENTAGE
-                                                                        / totalDataToMoveInMB));
-        List<ExecutionTask> inProgressTasks = tasksToExecute.stream()
-            .filter(t -> t.state() == ExecutionTaskState.IN_PROGRESS)
-            .collect(Collectors.toList());
-        inProgressTasks.addAll(inExecutionTasks());
-
-        throttleHelper.clearThrottles(completedTasks, inProgressTasks);
+      } finally {
+        if (_coordinatedPrepared != null) {
+          if (!inExecutionTasks().isEmpty()) {
+            rollbackFailedRecovery(new IllegalStateException("Stopping coordinated recovery"));
+          }
+          finishCoordinatedRecovery();
+        }
+        if (_recoveryController != null) {
+          _recoveryController.stop();
+          _recoveryControlState = null;
+        }
+        // Leadership movement uses the initial progress check interval.
+        resetExecutionProgressCheckIntervalMs();
       }
-
-      // Currently, _executionProgressCheckIntervalMs is only runtime adjusted for inter broker move tasks, not
-      // in leadership move task. Thus reset it to initial value once interBrokerMoveReplicas has stopped to
-      // have it been safely used in following leadership move tasks.
-      resetExecutionProgressCheckIntervalMs();
 
       // At this point it is guaranteed that there are no in execution tasks to wait -- i.e. all tasks are completed or dead.
       if (_stopSignal.get() == NO_STOP_EXECUTION) {
@@ -1792,24 +2382,29 @@ public class Executor {
      */
     private Cluster getClusterForExecutionProgressCheck() {
       try {
-        Thread.sleep(executionProgressCheckIntervalMs());
+        if (_coordinatedReservationId != null && _coordinatedCoordinator != null) {
+          _coordinatedAdmissionWakeup.await(_coordinatedAdmissionSeen, executionProgressCheckIntervalMs());
+        } else {
+          Thread.sleep(executionProgressCheckIntervalMs());
+        }
       } catch (InterruptedException e) {
         // let it go
       }
       if (LOG.isDebugEnabled()) {
         LOG.debug("Tasks in execution: {}", inExecutionTasks());
       }
-      return _metadataClient.refreshMetadata().cluster();
+      return refreshExecutionCluster();
     }
 
     /**
      * Periodically checks the metadata to see if inter-broker replica reassignment has finished or not.
      * @param result the result of a request to alter partition reassignments -- can be {@code null} if no new tasks
      *               for the execution are submitted.
-     *
+     * @param throttleHelper the throttle owner for all batches in this execution.
      * @return Finished tasks.
      */
-    private List<ExecutionTask> waitForInterBrokerReplicaTasksToFinish(AlterPartitionReassignmentsResult result)
+    private List<ExecutionTask> waitForInterBrokerReplicaTasksToFinish(AlterPartitionReassignmentsResult result,
+                                                                     ReplicationThrottleHelper throttleHelper)
         throws InterruptedException, ExecutionException, TimeoutException {
       List<ExecutionTask> finishedTasks = new ArrayList<>();
       Set<Long> stoppedTaskIds = new HashSet<>();
@@ -1829,6 +2424,17 @@ public class Executor {
       boolean retry;
       do {
         Cluster cluster = getClusterForExecutionProgressCheck();
+        if (_recoveryController != null && _stopSignal.get() == NO_STOP_EXECUTION && !inExecutionTasks().isEmpty()) {
+          ControlDecision decision = _recoveryController.onProgressCheck(_recoveryProgressSampler.sample(inExecutionTasks()), null, null)
+              .orElse(null);
+          if (decision != null && _stopSignal.get() == NO_STOP_EXECUTION) {
+            throttleHelper.updateThrottleRate(decision.throttleBytesPerSecond());
+          }
+          if (_stopSignal.get() == NO_STOP_EXECUTION) {
+            // Only report a new rate after the broker configuration update has completed.
+            _recoveryControlState = _recoveryController.state();
+          }
+        }
         List<ExecutionTask> deadInterBrokerReplicaTasks = new ArrayList<>();
         List<ExecutionTask> stoppedInterBrokerReplicaTasks = new ArrayList<>();
         List<ExecutionTask> slowTasksToReport = new ArrayList<>();
@@ -1884,6 +2490,9 @@ public class Executor {
         updateOngoingExecutionState();
 
         retry = !inExecutionTasks().isEmpty() && finishedTasks.isEmpty();
+        if (_coordinatedReservationId != null && _coordinatedAdmissionWakeup.revision() != _coordinatedAdmissionSeen) {
+          retry = false;
+        }
         // If there is no finished tasks, we need to check if anything is blocked.
         if (retry) {
           maybeReexecuteInterBrokerReplicaTasks(deletedUponSubmission, deadUponSubmission);

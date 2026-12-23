@@ -5,6 +5,7 @@
 package com.linkedin.kafka.cruisecontrol.executor;
 
 import java.util.Collection;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -15,13 +16,21 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import com.linkedin.kafka.cruisecontrol.config.KafkaCruiseControlConfig;
 import org.apache.kafka.clients.admin.AdminClient;
+import org.apache.kafka.clients.admin.DescribeClusterOptions;
+import org.apache.kafka.clients.admin.DescribeTopicsOptions;
+import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.admin.LogDirDescription;
 import org.apache.kafka.clients.admin.ReplicaInfo;
 import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionReplica;
 import org.apache.kafka.common.errors.KafkaStorageException;
 import org.apache.kafka.common.errors.LogDirNotFoundException;
 import org.apache.kafka.common.errors.ReplicaNotAvailableException;
+import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -95,6 +104,120 @@ public final class ExecutorAdminUtils {
         executionTaskManager.markTaskDead(replicaToTask.get(entry.getKey()));
       }
     }
+  }
+
+  /**
+   * Retrieve fresh unfenced membership instead of targeting stale cached offline brokers.
+   * @param adminClient cluster query client
+   * @param config bounded query timeout configuration
+   * @return the nonempty set of brokers reported by the fresh cluster response
+   */
+  static Set<Integer> liveBrokerIdsForMovementCheck(AdminClient adminClient, KafkaCruiseControlConfig config)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    long timeoutMs = config.getLong(LOGDIR_RESPONSE_TIMEOUT_MS_CONFIG);
+    KafkaFuture<Collection<Node>> nodes = adminClient.describeCluster(new DescribeClusterOptions()
+        .includeFencedBrokers(false).timeoutMs((int) Math.min(Integer.MAX_VALUE, timeoutMs))).nodes();
+    Set<Integer> brokers = new HashSet<>();
+    try {
+      for (Node node : nodes.get(timeoutMs, TimeUnit.MILLISECONDS)) {
+        brokers.add(node.id());
+      }
+    } catch (InterruptedException | TimeoutException unavailable) {
+      nodes.cancel(true);
+      throw unavailable;
+    }
+    if (brokers.isEmpty()) {
+      throw new IllegalStateException("Cannot verify ongoing movements without live brokers.");
+    }
+    return brokers;
+  }
+
+  /**
+   * Read the V2 execution's assignments and live membership without the consumer metadata cache's stale fallback.
+   * Only an explicit topic-not-found response permits a deleted-topic no-op. A partial or unreadable response fails closed.
+   * @param adminClient borrowed client, which remains open
+   * @param partitions all proposed partitions, including pending and active tasks
+   * @param config bounded query timeout configuration
+   * @return a fresh view for planning, risk ordering, task snapshots and completion/dead-broker checks
+   */
+  static Cluster coordinatedExecutionCluster(AdminClient adminClient, Set<TopicPartition> partitions,
+                                             KafkaCruiseControlConfig config) {
+    long timeoutMs = config.getLong(LOGDIR_RESPONSE_TIMEOUT_MS_CONFIG);
+    long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+    int requestTimeout = (int) Math.min(Integer.MAX_VALUE, timeoutMs);
+    Set<String> topics = new HashSet<>();
+    partitions.forEach(partition -> topics.add(partition.topic()));
+    List<KafkaFuture<?>> owned = new ArrayList<>();
+    try {
+      KafkaFuture<Collection<Node>> nodesFuture = adminClient.describeCluster(new DescribeClusterOptions()
+          .includeFencedBrokers(false).timeoutMs(requestTimeout)).nodes();
+      owned.add(nodesFuture);
+      Map<String, KafkaFuture<TopicDescription>> descriptions = topics.isEmpty() ? Map.of()
+          : adminClient.describeTopics(topics, new DescribeTopicsOptions().timeoutMs(requestTimeout)).topicNameValues();
+      owned.addAll(descriptions.values());
+      if (!descriptions.keySet().containsAll(topics)) {
+        throw new IllegalStateException("Incomplete topic metadata for coordinated execution: " + topics);
+      }
+      Collection<Node> nodes = nodesFuture.get(remainingMetadataNanos(deadline), TimeUnit.NANOSECONDS);
+      if (nodes.isEmpty()) {
+        throw new IllegalStateException("Cannot verify coordinated execution without live brokers.");
+      }
+      Set<Integer> live = new HashSet<>();
+      nodes.forEach(node -> live.add(node.id()));
+      List<PartitionInfo> assignments = new ArrayList<>();
+      Set<TopicPartition> confirmed = new HashSet<>();
+      Set<String> deleted = new HashSet<>();
+      Set<String> internal = new HashSet<>();
+      for (String topic : topics) {
+        TopicDescription description;
+        try {
+          description = descriptions.get(topic).get(remainingMetadataNanos(deadline), TimeUnit.NANOSECONDS);
+        } catch (ExecutionException unavailable) {
+          if (unavailable.getCause() instanceof UnknownTopicOrPartitionException) {
+            deleted.add(topic);
+            continue;
+          }
+          throw unavailable;
+        }
+        if (!topic.equals(description.name())) {
+          throw new IllegalStateException("Mismatched topic metadata for coordinated execution: " + topic);
+        }
+        if (description.isInternal()) {
+          internal.add(topic);
+        }
+        for (var partition : description.partitions()) {
+          if (partition.replicas().isEmpty()) {
+            throw new IllegalStateException("Empty assignment for " + topic + "-" + partition.partition());
+          }
+          Node[] replicas = partition.replicas().toArray(Node[]::new);
+          Node[] offline = partition.replicas().stream().filter(node -> !live.contains(node.id())).toArray(Node[]::new);
+          assignments.add(new PartitionInfo(topic, partition.partition(), partition.leader(), replicas,
+              partition.isr().toArray(Node[]::new), offline));
+          confirmed.add(new TopicPartition(topic, partition.partition()));
+        }
+      }
+      for (TopicPartition partition : partitions) {
+        if (!deleted.contains(partition.topic()) && !confirmed.contains(partition)) {
+          throw new IllegalStateException("Missing partition metadata for coordinated execution: " + partition);
+        }
+      }
+      return new Cluster(null, nodes, assignments, Set.of(), internal);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("Interrupted while verifying coordinated execution metadata", interrupted);
+    } catch (ExecutionException | TimeoutException unavailable) {
+      throw new IllegalStateException("Cannot verify fresh coordinated execution metadata", unavailable);
+    } finally {
+      owned.stream().filter(future -> !future.isDone()).forEach(future -> future.cancel(true));
+    }
+  }
+
+  private static long remainingMetadataNanos(long deadline) throws TimeoutException {
+    long remaining = deadline - System.nanoTime();
+    if (remaining <= 0) {
+      throw new TimeoutException("Coordinated execution metadata deadline exceeded");
+    }
+    return remaining;
   }
 
   /**

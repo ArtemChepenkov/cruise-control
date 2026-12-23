@@ -100,6 +100,13 @@ public class BrokerFailureDetectorTest extends CCKafkaIntegrationTestHarness {
       assertEquals("One broker failure should have been detected before timeout.", 1, anomalies.size());
       // Bring the broker back
       restartDeadBroker(brokerId);
+      // Startup can return before other brokers advertise the restarted member.
+      // Establish that live-metadata precondition without running the detector.
+      long restartDeadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (!detector.aliveBrokers().equals(new HashSet<>(Arrays.asList(0, 1, 2)))) {
+        assertTrue("Restarted broker must be visible in live cluster metadata.", System.nanoTime() < restartDeadlineNanos);
+        Thread.sleep(100);
+      }
       detector.detectBrokerFailures(true);
       assertTrue(detector.failedBrokers().isEmpty());
       failedBrokerListString = detector.loadPersistedFailedBrokerList();

@@ -5,6 +5,7 @@
 package com.linkedin.kafka.cruisecontrol.servlet.parameters;
 
 import com.linkedin.kafka.cruisecontrol.servlet.CruiseControlEndPoint;
+import com.linkedin.kafka.cruisecontrol.servlet.UserRequestException;
 import java.io.UnsupportedEncodingException;
 import java.util.Collections;
 import java.util.Map;
@@ -14,6 +15,10 @@ import java.util.TreeSet;
 
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.THROTTLE_REMOVED_BROKER_PARAM;
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.DESTINATION_BROKER_IDS_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_MODE_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_SESSION_PARAM;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.RECOVERY_CONTROL_CONFIG_SHA256_PARAM;
 
 
 /**
@@ -42,6 +47,11 @@ public class RemoveBrokerParameters extends AddedOrRemovedBrokerParameters {
     SortedSet<String> validParameterNames = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
     validParameterNames.add(THROTTLE_REMOVED_BROKER_PARAM);
     validParameterNames.add(DESTINATION_BROKER_IDS_PARAM);
+    // Recognized to return an explicit rejection instead of silently ignoring unsupported control.
+    validParameterNames.add(RECOVERY_CONTROL_PARAM);
+    validParameterNames.add(RECOVERY_CONTROL_MODE_PARAM);
+    validParameterNames.add(RECOVERY_CONTROL_SESSION_PARAM);
+    validParameterNames.add(RECOVERY_CONTROL_CONFIG_SHA256_PARAM);
     validParameterNames.addAll(AddedOrRemovedBrokerParameters.CASE_INSENSITIVE_PARAMETER_NAMES);
     CASE_INSENSITIVE_PARAMETER_NAMES = Collections.unmodifiableSortedSet(validParameterNames);
   }
@@ -54,6 +64,10 @@ public class RemoveBrokerParameters extends AddedOrRemovedBrokerParameters {
 
   @Override
   protected void initParameters() throws UnsupportedEncodingException {
+    if (ParameterUtils.hasCoordinatedRecoveryParameters(_requestContext)
+        || ParameterUtils.getBooleanParam(_requestContext, RECOVERY_CONTROL_PARAM, false)) {
+      throw new UserRequestException("REMOVE_BROKER does not support coordinated control; use recovery rebalance instead.");
+    }
     super.initParameters();
     _throttleRemovedBrokers = ParameterUtils.throttleAddedOrRemovedBrokers(_requestContext, _endPoint);
     _destinationBrokerIds = ParameterUtils.destinationBrokerIds(_requestContext);

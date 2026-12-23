@@ -1,0 +1,230 @@
+{
+  "schemaVersion": 2,
+  "loadSessionId": "load-session-1",
+  "sourceInstanceId": "source-instance-1",
+  "snapshotSequence": 20,
+  "generatedAt": "2026-11-29T00:00:20Z",
+  "sourceElapsedNanos": 20000000000,
+  "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+  "controlSettings": {
+    "slo": {
+      "produceP99Ms": 2500.0,
+      "maxErrorRate": 0.03,
+      "maxViolationTime": "PT1M30S",
+      "maxViolationAreaMsSeconds": 180000.0
+    },
+    "recovery": {
+      "throttlePolicy": "FIXED",
+      "adaptiveThrottleEnabled": false,
+      "riskOrderingEnabled": false,
+      "initialThrottleMiBps": 1,
+      "minThrottleMiBps": 1,
+      "maxThrottleMiBps": 4,
+      "additiveStepMiBps": 1,
+      "maxChangeMiBps": 2,
+      "multiplicativeDecrease": 0.7,
+      "controlInterval": "PT2S",
+      "metricsWindow": "PT15S",
+      "staleGrace": "PT6S",
+      "safeFallbackThrottleMiBps": 1,
+      "healthySloRatio": 0.85,
+      "healthyWindows": 2,
+      "minimumObservations": 100,
+      "cooldown": "PT4S",
+      "progressFloorMiBps": 1,
+      "minProgressMiBps": 1,
+      "noProgressWindows": 3,
+      "requiredCopies": 3,
+      "requiredDomains": 3,
+      "execution": {
+        "operation": "REBALANCE",
+        "goal": "RackAwareGoal",
+        "excludedTopics": null,
+        "concurrentMovements": 6,
+        "maxClusterMovements": 6,
+        "stockConcurrencyAdjusterEnabled": false,
+        "brokerId": null,
+        "destinationBrokerIds": null
+      },
+      "control": {
+        "mode": "COORDINATED",
+        "throttle": {
+          "initialBytesPerSecond": 1048576,
+          "minBytesPerSecond": 1048576,
+          "maxBytesPerSecond": 4194304,
+          "fallbackBytesPerSecond": 1048576,
+          "additiveStepBytesPerSecond": 1048576,
+          "startupMultiplier": 2.0,
+          "decreaseFactor": 0.7,
+          "maxIncreaseStepBytesPerSecond": 2097152,
+          "maxDecreaseStepBytesPerSecond": 2097152
+        },
+        "concurrency": {
+          "initial": 2,
+          "min": 1,
+          "max": 6,
+          "step": 1,
+          "period": "PT15S",
+          "probeWindow": "PT15S",
+          "minProgressSamples": 3,
+          "minGainRatio": 0.1,
+          "maxOfferedRpsChangeRatio": 0.2,
+          "saturationRatio": 0.9,
+          "saturationSamples": 2
+        },
+        "observation": {
+          "fastPeriod": "PT2S",
+          "epoch": "PT2S",
+          "sloWindow": "PT15S",
+          "minSuccessfulSamples": 100,
+          "minEpochSamples": 20,
+          "maxSnapshotAge": "PT6S",
+          "maxRetainedEpochs": 64,
+          "maxRetainedBarriers": 8
+        },
+        "reaction": {
+          "healthyRatio": 0.85,
+          "healthyEpochs": 2,
+          "shortEwma": "PT4S",
+          "longEwma": "PT20S",
+          "trendRatio": 1.25,
+          "trendEpochs": 2,
+          "earlyErrorCount": 3,
+          "minErrorEpochCompletions": 20,
+          "newlyOverdueCount": 3,
+          "settleTime": "PT4S",
+          "minIncreaseInterval": "PT4S",
+          "startupEnabled": true,
+          "earlySignalsEnabled": true
+        },
+        "progress": {
+          "minBytesPerSecond": 1048576,
+          "stalledFor": "PT20S"
+        }
+      }
+    }
+  },
+  "slo": {
+    "completed": 100,
+    "successful": 97,
+    "errors": 3,
+    "p50Ms": 10.0,
+    "p95Ms": 100.0,
+    "p99Ms": 3000.0,
+    "meanSuccessfulMs": 30.0,
+    "errorsByType": {
+      "TimeoutException": 3
+    }
+  },
+  "epochs": [
+    {
+      "sequence": 8,
+      "startElapsedNanos": 16000000000,
+      "endElapsedNanos": 18000000000,
+      "aggregates": {
+        "completed": 50,
+        "successful": 49,
+        "errors": 1,
+        "p50Ms": 10.0,
+        "p95Ms": 100.0,
+        "p99Ms": 3000.0,
+        "meanSuccessfulMs": 30.0,
+        "errorsByType": {
+          "TimeoutException": 1
+        }
+      },
+      "newlyOverdue": 1
+    },
+    {
+      "sequence": 9,
+      "startElapsedNanos": 18000000000,
+      "endElapsedNanos": 20000000000,
+      "aggregates": {
+        "completed": 50,
+        "successful": 48,
+        "errors": 2,
+        "p50Ms": 10.0,
+        "p95Ms": 100.0,
+        "p99Ms": 3000.0,
+        "meanSuccessfulMs": 30.0,
+        "errorsByType": {
+          "TimeoutException": 2
+        }
+      },
+      "newlyOverdue": 3
+    }
+  ],
+  "rates": {
+    "planned": 130,
+    "actuallySubmitted": 125,
+    "completed": 120,
+    "successful": 117,
+    "offeredRps": 6.5,
+    "submittedRps": 6.25,
+    "completedRps": 6.0,
+    "successfulRps": 5.85
+  },
+  "pending": {
+    "count": 5,
+    "oldestAgeNanos": 3000000000
+  },
+  "barrier": {
+    "loadSessionId": "load-session-1",
+    "sourceInstanceId": "source-instance-1",
+    "actionGeneration": 7,
+    "plannedAfterElapsedNanos": 12000000000,
+    "capturedAt": "2026-11-29T00:00:12Z"
+  },
+  "postBarrierSlo": {
+    "completed": 45,
+    "successful": 42,
+    "errors": 3,
+    "p50Ms": 10.0,
+    "p95Ms": 100.0,
+    "p99Ms": 3000.0,
+    "meanSuccessfulMs": 30.0,
+    "errorsByType": {
+      "TimeoutException": 3
+    }
+  },
+  "postBarrierEpochs": [
+    {
+      "sequence": 8,
+      "startElapsedNanos": 16000000000,
+      "endElapsedNanos": 18000000000,
+      "aggregates": {
+        "completed": 20,
+        "successful": 19,
+        "errors": 1,
+        "p50Ms": 10.0,
+        "p95Ms": 100.0,
+        "p99Ms": 3000.0,
+        "meanSuccessfulMs": 30.0,
+        "errorsByType": {
+          "TimeoutException": 1
+        }
+      },
+      "newlyOverdue": 1
+    },
+    {
+      "sequence": 9,
+      "startElapsedNanos": 18000000000,
+      "endElapsedNanos": 20000000000,
+      "aggregates": {
+        "completed": 25,
+        "successful": 23,
+        "errors": 2,
+        "p50Ms": 10.0,
+        "p95Ms": 100.0,
+        "p99Ms": 3000.0,
+        "meanSuccessfulMs": 30.0,
+        "errorsByType": {
+          "TimeoutException": 2
+        }
+      },
+      "newlyOverdue": 3
+    }
+  ],
+  "producerDiagnostics": {},
+  "qualityFlags": []
+}
