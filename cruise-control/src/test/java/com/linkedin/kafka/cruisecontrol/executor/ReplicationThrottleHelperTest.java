@@ -5,6 +5,11 @@
 package com.linkedin.kafka.cruisecontrol.executor;
 
 import com.linkedin.kafka.cruisecontrol.KafkaCruiseControlUtils;
+import com.linkedin.kafka.cruisecontrol.config.KafkaCruiseControlConfig;
+import com.linkedin.kafka.cruisecontrol.executor.concurrency.ExecutionConcurrencyManager;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedPolicyModel;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryActuator;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlLease;
 import com.linkedin.kafka.cruisecontrol.metricsreporter.utils.CCKafkaIntegrationTestHarness;
 import com.linkedin.kafka.cruisecontrol.model.ReplicaPlacementInfo;
 import org.apache.kafka.clients.admin.AdminClient;
@@ -36,7 +41,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
+import static com.linkedin.kafka.cruisecontrol.KafkaCruiseControlUnitTestUtils.getKafkaCruiseControlProperties;
 import static com.linkedin.kafka.cruisecontrol.common.TestConstants.TOPIC0;
 import static com.linkedin.kafka.cruisecontrol.common.TestConstants.TOPIC1;
 import static com.linkedin.kafka.cruisecontrol.executor.ExecutorTestUtils.*;
@@ -86,6 +94,72 @@ public class ReplicationThrottleHelperTest extends CCKafkaIntegrationTestHarness
         new NewTopic(TOPIC0, 2, (short) 2),
         new NewTopic(TOPIC1, 2, (short) 2)
     )).all().get();
+  }
+
+  @Test
+  public void testCoordinatedBackendApiTelemetryMatchesRealConfigCalls() throws Exception {
+    var manager = new ExecutionConcurrencyManager(new KafkaCruiseControlConfig(getKafkaCruiseControlProperties()));
+    var backend = new RecoveryActuator.KafkaBackend(_adminClient, manager, new RecoveryActuator.FlagAccess() {
+      @Override
+      public Map<String, Boolean> snapshot() {
+        return Map.of();
+      }
+
+      @Override
+      public void set(String name, boolean enabled) {
+        throw new AssertionError("This fixture has no local adjuster flags");
+      }
+    }, Set.of(0), Map.of(), Set.of());
+    var resource = new ConfigResource(ConfigResource.Type.BROKER, "0");
+    var leader = RecoveryControlLease.SettingKey.broker(0, ReplicationThrottleHelper.LEADER_REPLICATION_THROTTLED_RATE_CONFIG);
+    var follower = RecoveryControlLease.SettingKey.broker(0, ReplicationThrottleHelper.FOLLOWER_REPLICATION_THROTTLED_RATE_CONFIG);
+    var original = backend.read(Duration.ofSeconds(5)).get(6, TimeUnit.SECONDS);
+    assertTrue(original.complete());
+    // This second AdminClient is an independent reader, not the backend's read-back path.
+    try (AdminClient verifier = AdminClient.create(Map.of(AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers()))) {
+      Config before = verifier.describeConfigs(Set.of(resource)).all().get(5, TimeUnit.SECONDS).get(resource);
+      try {
+        backend.write(Map.of(leader, RecoveryControlLease.SettingValue.dynamic("1048576"),
+            follower, RecoveryControlLease.SettingValue.dynamic("1048576"),
+            RecoveryControlLease.SettingKey.globalC(), RecoveryControlLease.SettingValue.local("1")), Duration.ofSeconds(5))
+            .get(6, TimeUnit.SECONDS);
+        assertEquals(new CoordinatedPolicyModel.ConfigWrites(1, 1, 2, 0, 1, 0), backend.configWrites());
+        awaitIndependentConfig(verifier, resource, config -> List.of(leader.name(), follower.name()).stream().allMatch(name -> {
+          ConfigEntry entry = config.get(name);
+          return entry != null && "1048576".equals(entry.value()) && entry.source() == ConfigEntry.ConfigSource.DYNAMIC_BROKER_CONFIG;
+        }));
+
+        backend.write(Map.of(RecoveryControlLease.SettingKey.globalC(), RecoveryControlLease.SettingValue.local("2")),
+            Duration.ofSeconds(5)).get(6, TimeUnit.SECONDS);
+        assertEquals(2, manager.maxClusterInterBrokerPartitionMovements());
+        assertEquals(1, backend.configWrites().invocationAttempts());
+      } finally {
+        backend.write(original.values(), Duration.ofSeconds(5)).get(6, TimeUnit.SECONDS);
+        awaitIndependentConfig(verifier, resource, config -> List.of(leader.name(), follower.name()).stream().allMatch(name -> {
+          ConfigEntry expected = before.get(name);
+          ConfigEntry actual = config.get(name);
+          return expected == null ? actual == null : actual != null && java.util.Objects.equals(expected.value(), actual.value())
+              && expected.source() == actual.source();
+        }));
+      }
+      assertEquals(new CoordinatedPolicyModel.ConfigWrites(2, 2, 4, 0, 2, 0), backend.configWrites());
+      assertEquals(original.values().get(RecoveryControlLease.SettingKey.globalC()).value(),
+          manager.requestedClusterInterBrokerPartitionMovementConcurrency() == null ? null
+              : manager.requestedClusterInterBrokerPartitionMovementConcurrency().toString());
+    }
+  }
+
+  private void awaitIndependentConfig(AdminClient verifier, ConfigResource resource, Predicate<Config> expected) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    Config observed;
+    do {
+      observed = verifier.describeConfigs(Set.of(resource)).all().get(5, TimeUnit.SECONDS).get(resource);
+      if (expected.test(observed)) {
+        return;
+      }
+      TimeUnit.MILLISECONDS.sleep(25);
+    } while (System.nanoTime() < deadline);
+    assertTrue("Independent AdminClient did not observe the expected config", expected.test(observed));
   }
 
   private static void setWildcardThrottleReplicaForTopic(ReplicationThrottleHelper helper, String topicName) throws Exception {

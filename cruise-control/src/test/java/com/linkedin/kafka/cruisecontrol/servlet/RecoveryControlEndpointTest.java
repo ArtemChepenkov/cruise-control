@@ -22,14 +22,20 @@ import com.linkedin.kafka.cruisecontrol.KafkaCruiseControlRequestHandler;
 import com.linkedin.kafka.cruisecontrol.async.AsyncKafkaCruiseControl;
 import com.linkedin.kafka.cruisecontrol.config.KafkaCruiseControlConfig;
 import com.linkedin.kafka.cruisecontrol.config.RequestParameterWrapper;
+import com.linkedin.kafka.cruisecontrol.executor.ExecutionTaskManager.CoordinatedTaskEvent;
+import com.linkedin.kafka.cruisecontrol.executor.ExecutionTaskManager.CoordinatedTaskEvents;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.ConstraintState;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.ControlAction;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.ControlDecision;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlState;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedPolicyModel;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedObservation;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlOwnershipException;
 import com.linkedin.kafka.cruisecontrol.servlet.handler.sync.RecoveryControlRequest;
 import com.linkedin.kafka.cruisecontrol.servlet.parameters.RecoveryControlParameters;
 import com.linkedin.kafka.cruisecontrol.servlet.response.ResponseUtils;
 import java.io.IOException;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import javax.servlet.http.HttpServletRequest;
@@ -98,11 +104,110 @@ public class RecoveryControlEndpointTest {
     assertEquals(1789020000000L, json.get("decisionTimestampMs").getAsLong());
   }
 
+  @Test
+  public void testCoordinatedExtensionKeepsLegacyFieldsAndSerializesInstantExplicitly() throws IOException {
+    var limits = new CoordinatedPolicyModel.Limits(1_048_576, 2);
+    var barrier = new CoordinatedObservation.Barrier("load", "source", 7, 100, Instant.parse("2026-11-30T01:02:03Z"));
+    var action = new CoordinatedPolicyModel.Action("run-v2", 1, 7, CoordinatedPolicyModel.Coordinate.RATE, limits, limits,
+        "TRACKING_INCREASE", CoordinatedPolicyModel.ActionStatus.CONFIRMED, 0, 1L, 2L, null, Map.of(1, "CONFIRMED"));
+    var effect = new CoordinatedPolicyModel.Effect(1, CoordinatedPolicyModel.Coordinate.CONCURRENCY, 7L, "USEFUL", 200, 100.0, "plan");
+    var status = new CoordinatedPolicyModel.Status(2, "run-v2", CoordinatedPolicyModel.Phase.TRACKING,
+        CoordinatedPolicyModel.AdmissionState.WITHIN_LIMIT, limits, limits, 2, 4, action, null, List.of(), List.of(),
+        barrier, "PROBE_USEFUL", List.of(effect));
+    JsonObject json = JsonParser.parseString(getStatus(null, status, null, 200)).getAsJsonObject();
+    assertFalse(json.get("enabled").getAsBoolean());
+    assertTrue(json.get("currentThrottleBytesPerSecond").isJsonNull());
+    JsonObject coordinated = json.getAsJsonObject("coordinatedControl");
+    assertEquals(2, coordinated.get("schemaVersion").getAsInt());
+    assertEquals("PROBE_USEFUL", coordinated.get("lastDecisionReason").getAsString());
+    assertEquals("2026-11-30T01:02:03Z", coordinated.getAsJsonObject("observationBarrier").get("capturedAt").getAsString());
+    assertTrue(coordinated.getAsJsonObject("lastAction").get("barrier").isJsonNull());
+    assertEquals("USEFUL", coordinated.getAsJsonArray("effects").get(0).getAsJsonObject().get("outcome").getAsString());
+  }
+
+  @Test
+  public void testOwnershipConflictMapsToHttp409WithExecutionIdentity() throws IOException {
+    JsonObject json = JsonParser.parseString(getStatus(null, null, new RecoveryControlOwnershipException("owner-123"), 409)).getAsJsonObject();
+    assertTrue(json.toString().contains("owner-123"));
+  }
+
+  @Test
+  public void testOptionalApiCountersRemainScopedToCoordinatedStatus() throws IOException {
+    var limits = new CoordinatedPolicyModel.Limits(1_048_576, 2);
+    var counters = new CoordinatedPolicyModel.ConfigWrites(3, 10, 20, 1, 1, 0);
+    var status = new CoordinatedPolicyModel.Status(2, "api-count-run", CoordinatedPolicyModel.Phase.STOPPED,
+        CoordinatedPolicyModel.AdmissionState.WITHIN_LIMIT, limits, null, 0, 0, null, null, List.of(), List.of(),
+        null, "USER_STOP", List.of(), counters);
+    JsonObject json = JsonParser.parseString(getStatus(null, status, null, 200)).getAsJsonObject();
+    assertFalse(json.has("configWrites"));
+    assertFalse(json.get("enabled").getAsBoolean());
+    JsonObject coordinated = json.getAsJsonObject("coordinatedControl");
+    assertEquals("api-count-run", coordinated.get("executionId").getAsString());
+    JsonObject actual = coordinated.getAsJsonObject("configWrites");
+    assertEquals(3L, actual.get("invocationAttempts").getAsLong());
+    assertEquals(10L, actual.get("resourceOperations").getAsLong());
+    assertEquals(20L, actual.get("configOperations").getAsLong());
+    assertEquals(1L, actual.get("synchronousFailures").getAsLong());
+    assertEquals(1L, actual.get("asyncCompletedBatches").getAsLong());
+    assertEquals(0L, actual.get("asyncFailedBatches").getAsLong());
+
+    var old = new CoordinatedPolicyModel.Status(2, "old-run", CoordinatedPolicyModel.Phase.TRACKING,
+        CoordinatedPolicyModel.AdmissionState.WITHIN_LIMIT, limits, limits, 0, 0, null, null, List.of(), List.of(),
+        null, null, List.of());
+    JsonObject oldJson = JsonParser.parseString(getStatus(null, old, null, 200)).getAsJsonObject();
+    assertTrue(oldJson.getAsJsonObject("coordinatedControl").get("configWrites").isJsonNull());
+  }
+
+  @Test
+  public void testAdmissionLedgerIsAnIndependentBoundedDiagnosticExtension() throws IOException {
+    var event = new CoordinatedTaskEvent(
+        0, 20, "ADMITTED", 7, "topic", 1, 0, List.of(1), 0, 1, 2, 1, 1);
+    var ledger = new CoordinatedTaskEvents(
+        1, "ledger-run", "ledger-run:coordinated", 1234, 0, 1, 0, false, false, List.of(event), 2, 1,
+        new com.linkedin.kafka.cruisecontrol.executor.ExecutionTaskManager.CoordinatedStopMark(30, 1,
+            com.linkedin.kafka.cruisecontrol.executor.ExecutionTaskManager.CoordinatedStopCause.USER_REQUEST));
+    JsonObject json = JsonParser.parseString(getStatus(null, null, ledger, null, 200)).getAsJsonObject();
+    JsonObject diagnostic = json.getAsJsonObject("coordinatedTaskEvents");
+    assertTrue(json.get("coordinatedControl").isJsonNull());
+    assertEquals("ledger-run", diagnostic.get("executionId").getAsString());
+    assertEquals(1234, diagnostic.get("monotonicOriginNanos").getAsLong());
+    assertFalse(diagnostic.get("finalized").getAsBoolean());
+    assertEquals(1, diagnostic.get("schemaVersion").getAsInt());
+    JsonObject mark = diagnostic.getAsJsonObject("stopMark");
+    assertEquals(30, mark.get("elapsedNanos").getAsLong());
+    assertEquals(1, mark.get("beforeSequence").getAsLong());
+    assertEquals("USER_REQUEST", mark.get("cause").getAsString());
+    assertEquals(2, diagnostic.get("currentManagerC").getAsInt());
+    assertEquals(1, diagnostic.get("currentConfirmedAdmissionC").getAsInt());
+    JsonObject actual = diagnostic.getAsJsonArray("events").get(0).getAsJsonObject();
+    assertEquals("ADMITTED", actual.get("kind").getAsString());
+    assertEquals(0, actual.get("activeBefore").getAsInt());
+    assertEquals(1, actual.get("activeAfter").getAsInt());
+    assertEquals(1, actual.get("effectiveAdmissionC").getAsInt());
+  }
+
   private String getStatus(RecoveryControlState state) throws IOException {
+    return getStatus(state, null, null, 200);
+  }
+
+  private String getStatus(RecoveryControlState state, CoordinatedPolicyModel.Status coordinated, RuntimeException failure, int code)
+      throws IOException {
+    return getStatus(state, coordinated, null, failure, code);
+  }
+
+  private String getStatus(RecoveryControlState state, CoordinatedPolicyModel.Status coordinated,
+      CoordinatedTaskEvents ledger, RuntimeException failure, int code)
+      throws IOException {
     AsyncKafkaCruiseControl cruiseControl = mock(AsyncKafkaCruiseControl.class);
     expect(cruiseControl.config()).andReturn(_config);
     cruiseControl.setUserTaskManagerInExecutor(anyObject());
-    expect(cruiseControl.recoveryControlState()).andReturn(state);
+    if (failure == null) {
+      expect(cruiseControl.recoveryControlState()).andReturn(state);
+      expect(cruiseControl.coordinatedRecoveryControlState()).andReturn(coordinated);
+      expect(cruiseControl.coordinatedTaskEvents()).andReturn(ledger);
+    } else {
+      expect(cruiseControl.recoveryControlState()).andThrow(failure);
+    }
     replay(cruiseControl);
 
     HttpServletRequest request = mock(HttpServletRequest.class);
@@ -115,11 +220,12 @@ public class RecoveryControlEndpointTest {
     expect(request.getParameter("json")).andReturn("true");
     expect(context.getMethod()).andReturn("GET").anyTimes();
     expect(context.getPathInfo()).andReturn(PATH).anyTimes();
-    expect(context.getParameterMap()).andReturn(parameters);
+    expect(context.getParameterMap()).andReturn(parameters).anyTimes();
+    expect(context.getParameter("json")).andReturn("true").anyTimes();
     expect(context.getParameterConfigOverrides()).andReturn(
         Map.of(KAFKA_CRUISE_CONTROL_HTTP_SERVLET_REQUEST_OBJECT_CONFIG, request));
     Capture<String> body = newCapture();
-    context.writeResponseToOutputStream(eq(200), eq(true), eq(false), capture(body));
+    context.writeResponseToOutputStream(eq(code), eq(true), eq(false), capture(body));
     replay(request, context);
 
     KafkaCruiseControlRequestHandler handler = new KafkaCruiseControlRequestHandler(cruiseControl, new MetricRegistry());

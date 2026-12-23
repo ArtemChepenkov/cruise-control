@@ -9,6 +9,8 @@ import com.linkedin.kafka.cruisecontrol.analyzer.OptimizerResult;
 import com.linkedin.kafka.cruisecontrol.config.constants.ExecutorConfig;
 import com.linkedin.kafka.cruisecontrol.exception.KafkaCruiseControlException;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.ReplicaMovementStrategy;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.CoordinatedExecutionRequest;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.PreparedCoordinatedRequest;
 import com.linkedin.kafka.cruisecontrol.servlet.parameters.RebalanceParameters;
 import com.linkedin.kafka.cruisecontrol.servlet.response.OptimizationResult;
 import java.util.Collections;
@@ -39,6 +41,7 @@ public class RebalanceRunnable extends GoalBasedOperationRunnable {
   protected final ReplicaMovementStrategy _replicaMovementStrategy;
   protected final Long _replicationThrottle;
   private final boolean _recoveryControl;
+  private final CoordinatedExecutionRequest _coordinatedExecutionRequest;
   protected final boolean _ignoreProposalCache;
   protected final Set<Integer> _destinationBrokerIds;
   protected final boolean _isRebalanceDiskMode;
@@ -66,6 +69,7 @@ public class RebalanceRunnable extends GoalBasedOperationRunnable {
     _replicaMovementStrategy = SELF_HEALING_REPLICA_MOVEMENT_STRATEGY;
     _replicationThrottle = kafkaCruiseControl.config().getLong(ExecutorConfig.DEFAULT_REPLICATION_THROTTLE_CONFIG);
     _recoveryControl = false;
+    _coordinatedExecutionRequest = null;
     _ignoreProposalCache = SELF_HEALING_IGNORE_PROPOSAL_CACHE;
     _destinationBrokerIds = SELF_HEALING_DESTINATION_BROKER_IDS;
     _isRebalanceDiskMode = SELF_HEALING_IS_REBALANCE_DISK_MODE;
@@ -86,6 +90,7 @@ public class RebalanceRunnable extends GoalBasedOperationRunnable {
     _replicaMovementStrategy = parameters.replicaMovementStrategy();
     _replicationThrottle = parameters.replicationThrottle();
     _recoveryControl = parameters.recoveryControl();
+    _coordinatedExecutionRequest = parameters.coordinatedExecutionRequest();
     _ignoreProposalCache = parameters.ignoreProposalCache();
     _destinationBrokerIds = parameters.destinationBrokerIds();
     _isRebalanceDiskMode = parameters.isRebalanceDiskMode();
@@ -122,7 +127,14 @@ public class RebalanceRunnable extends GoalBasedOperationRunnable {
                                                                 _isRebalanceDiskMode, _skipHardGoalCheck, !_isTriggeredByUserRequest,
                                                                 _fastMode);
     OptimizerResult result = proposalsRunnable.computeResult();
-    if (!_dryRun && _recoveryControl) {
+    if (!_dryRun && _coordinatedExecutionRequest != null) {
+      PreparedCoordinatedRequest prepared = _kafkaCruiseControl.prepareCoordinatedRecovery(_coordinatedExecutionRequest);
+      _kafkaCruiseControl.executeProposals(result.goalProposals(), Collections.emptySet(), isKafkaAssignerMode(_goals),
+          _concurrentInterBrokerPartitionMovements, _maxInterBrokerPartitionMovements,
+          _concurrentIntraBrokerPartitionMovements, _clusterLeaderMovementConcurrency, _brokerLeaderMovementConcurrency,
+          _executionProgressCheckIntervalMs, _replicaMovementStrategy, _replicationThrottle, _isTriggeredByUserRequest, _uuid,
+          SKIP_AUTO_REFRESHING_CONCURRENCY, prepared);
+    } else if (!_dryRun && _recoveryControl) {
       _kafkaCruiseControl.executeProposals(result.goalProposals(), Collections.emptySet(), isKafkaAssignerMode(_goals),
           _concurrentInterBrokerPartitionMovements, _maxInterBrokerPartitionMovements,
           _concurrentIntraBrokerPartitionMovements, _clusterLeaderMovementConcurrency, _brokerLeaderMovementConcurrency,

@@ -17,6 +17,8 @@ import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.AbstractWaitStrategy;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.containers.wait.strategy.WaitAllStrategy;
 import org.testcontainers.images.builder.Transferable;
 import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.lifecycle.Startable;
@@ -161,7 +163,11 @@ public class CCContainerizedKraftCluster implements Startable {
             //.withLogConsumer(outputFrame -> System.out.print(networkAlias + " | " + outputFrame.getUtf8String()))
             // Uncomment the following line when debugging SSL connection problems.
             //.withEnv("KAFKA_OPTS", "-Djavax.net.debug=ssl,handshake")
-            .waitingFor(new BrokerWaitStrategy(brokerNum, metricsTopic, _adminClient)
+            // A restart can leave the old registration visible in shared metadata.
+            // First require startup of this container's new Kafka process.
+            .waitingFor(new WaitAllStrategy()
+              .withStrategy(Wait.forLogMessage(".*\\[KafkaRaftServer nodeId=" + brokerNum + "\\] Kafka Server started.*", 1))
+              .withStrategy(new BrokerWaitStrategy(brokerNum, metricsTopic, _adminClient))
               .withStartupTimeout(Duration.ofMinutes(1))
             );
           kafkaContainer.setPortBindings(List.of(containerHostPort + ":" + CONTAINER_EXTERNAL_LISTENER_PORT));

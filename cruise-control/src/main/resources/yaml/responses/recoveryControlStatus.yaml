@@ -50,3 +50,542 @@ RecoveryControlStatus:
       type: integer
       format: int64
       nullable: true
+    coordinatedControl:
+      description: Optional schema-version-2 control status; emitted as null when no V2 status exists.
+      type: object
+      nullable: true
+      allOf:
+        - $ref: '#/CoordinatedControlStatusV2'
+    coordinatedTaskEvents:
+      description: Optional independent schema-version-1 CC task diagnostic; emitted as null before its first V2 execution.
+      type: object
+      nullable: true
+      allOf:
+        - $ref: '#/CoordinatedTaskEventsV1'
+
+CoordinatedControlStatusV2:
+  type: object
+  description: Versioned V2 controller cache. All elapsed times use the CC execution-local monotonic clock. Configuration
+    confirmation does not prove a Kafka traffic effect. Optional additive fields may be absent on earlier V2 responses.
+  required:
+  - schemaVersion
+  - executionId
+  - phase
+  - admissionState
+  - requested
+  - applied
+  - activeMovements
+  - pendingMovements
+  - lastAction
+  - progress
+  - qualityFlags
+  - warnings
+  properties:
+    schemaVersion:
+      type: integer
+      format: int32
+      enum:
+      - 2
+    executionId:
+      type: string
+      minLength: 1
+    phase:
+      type: string
+      enum:
+      - OBSERVING
+      - STARTUP
+      - TRACKING
+      - BACKING_OFF
+      - EVALUATING_ACTION
+      - CONSTRAINT_CONFLICT
+      - METRICS_STALE
+      - CONTROL_ERROR
+      - STOPPING
+      - STOPPED
+    admissionState:
+      type: string
+      enum:
+      - WITHIN_LIMIT
+      - DRAINING_TO_LIMIT
+    requested:
+      $ref: '#/CoordinatedRecoveryLimits'
+    applied:
+      type: object
+      nullable: true
+      allOf:
+      - $ref: '#/CoordinatedRecoveryLimits'
+      description: Unified confirmed profile, or null when unknown, partially applied, or stopped; requested limits are not
+        confirmation.
+    activeMovements:
+      type: integer
+      format: int32
+      minimum: 0
+    pendingMovements:
+      type: integer
+      format: int32
+      minimum: 0
+    lastAction:
+      type: object
+      nullable: true
+      allOf:
+      - $ref: '#/CoordinatedRecoveryAction'
+    progress:
+      type: object
+      nullable: true
+      allOf:
+      - $ref: '#/CoordinatedRecoveryProgress'
+    qualityFlags:
+      type: array
+      items:
+        type: string
+        minLength: 1
+    warnings:
+      type: array
+      items:
+        type: string
+        minLength: 1
+    observationBarrier:
+      type: object
+      nullable: true
+      allOf:
+      - $ref: '#/CoordinatedRecoveryBarrier'
+    lastDecisionReason:
+      type: string
+      minLength: 1
+      nullable: true
+    effects:
+      type: array
+      items:
+        $ref: '#/CoordinatedRecoveryEffect'
+      maxItems: 64
+      description: Optional immutable event tail in strictly increasing eventSequence order. Empty when absent on earlier
+        V2 responses.
+    configWrites:
+      type: object
+      nullable: true
+      allOf:
+      - $ref: '#/CoordinatedConfigWritesV1'
+      description: Optional execution-scoped KafkaBackend counters. Null or absent means uninstrumented, not measured zero.
+CoordinatedConfigWritesV1:
+  type: object
+  description: Counts nonempty incrementalAlterConfigs method invocations for this execution, including initialization,
+    retries dispatched by the actuator and restoration. Resource and operation totals count attempted entries, not unique
+    settings. Local concurrency changes do not invoke this API. Internal AdminClient retries and on-wire requests are not
+    counted. Async outcomes describe observed Kafka futures, including cancellation or uncertainty, not independently
+    confirmed configuration application. Pending batches have no recorded outcome yet.
+  required:
+  - invocationAttempts
+  - resourceOperations
+  - configOperations
+  - synchronousFailures
+  - asyncCompletedBatches
+  - asyncFailedBatches
+  properties:
+    invocationAttempts:
+      type: integer
+      format: int64
+      minimum: 0
+    resourceOperations:
+      type: integer
+      format: int64
+      minimum: 0
+    configOperations:
+      type: integer
+      format: int64
+      minimum: 0
+    synchronousFailures:
+      type: integer
+      format: int64
+      minimum: 0
+    asyncCompletedBatches:
+      type: integer
+      format: int64
+      minimum: 0
+    asyncFailedBatches:
+      type: integer
+      format: int64
+      minimum: 0
+CoordinatedRecoveryLimits:
+  type: object
+  description: Per-participating-broker replication byte rate and global inter-broker admission cap. These are configuration
+    limits, not measured throughput.
+  required:
+  - rateBytesPerSecond
+  - concurrency
+  properties:
+    rateBytesPerSecond:
+      type: integer
+      format: int64
+      minimum: 1
+    concurrency:
+      type: integer
+      format: int32
+      minimum: 1
+CoordinatedRecoveryAction:
+  type: object
+  description: One immutable action lifecycle snapshot. Apply time cannot precede decision; a confirmed action has a confirmation
+    time at or after apply time. Unknown times remain null.
+  required:
+  - executionId
+  - decisionNumber
+  - actionGeneration
+  - coordinate
+  - before
+  - target
+  - reason
+  - status
+  - decidedElapsedNanos
+  - applyStartedElapsedNanos
+  - confirmedElapsedNanos
+  - barrier
+  - brokerStatuses
+  properties:
+    executionId:
+      type: string
+      minLength: 1
+    decisionNumber:
+      type: integer
+      format: int64
+      minimum: 0
+    actionGeneration:
+      type: integer
+      format: int64
+      minimum: 0
+    coordinate: &id001
+      type: string
+      enum:
+      - NONE
+      - RATE
+      - CONCURRENCY
+      - FALLBACK
+      - STOP
+    before:
+      type: object
+      nullable: true
+      allOf:
+      - $ref: '#/CoordinatedRecoveryLimits'
+    target:
+      $ref: '#/CoordinatedRecoveryLimits'
+    reason:
+      type: string
+      minLength: 1
+    status:
+      type: string
+      enum:
+      - REQUESTED
+      - APPLYING
+      - CONFIRMED
+      - PARTIAL
+      - FAILED
+      - SUPERSEDED
+    decidedElapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+    applyStartedElapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+      nullable: true
+    confirmedElapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+      nullable: true
+    barrier:
+      type: object
+      nullable: true
+      allOf:
+      - $ref: '#/CoordinatedRecoveryBarrier'
+      description: Nullable compatibility field. Published confirmed actions remain immutable; later capture or recapture
+        appears in status.observationBarrier and BARRIER_CAPTURED effects.
+    brokerStatuses:
+      type: object
+      additionalProperties:
+        type: string
+        minLength: 1
+      description: Broker ID as decimal object key and read-back/application outcome as value; a partial result is not unified
+        confirmation.
+CoordinatedRecoveryBarrier:
+  type: object
+  description: Source-local boundary for planned user requests after a confirmed generation. plannedAfterElapsedNanos belongs
+    to the source clock and must not be subtracted from CC elapsed timestamps; capturedAt is ISO UTC metadata.
+  required:
+  - loadSessionId
+  - sourceInstanceId
+  - actionGeneration
+  - plannedAfterElapsedNanos
+  - capturedAt
+  properties:
+    loadSessionId:
+      type: string
+      minLength: 1
+    sourceInstanceId:
+      type: string
+      minLength: 1
+    actionGeneration:
+      type: integer
+      format: int64
+      minimum: 0
+    plannedAfterElapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+    capturedAt:
+      type: string
+      format: date-time
+CoordinatedRecoveryProgress:
+  type: object
+  description: Remaining copy backlog includes pending and active movements. Signed netBytesPerSecond may be negative when
+    backlog grows; null means unavailable or incomparable, never a measured zero. Estimated backlog has measured=false.
+  required:
+  - remainingBytes
+  - netBytesPerSecond
+  - measured
+  - sampledElapsedNanos
+  - taskGroupId
+  properties:
+    remainingBytes:
+      type: integer
+      format: int64
+      minimum: 0
+      nullable: true
+    netBytesPerSecond:
+      type: number
+      format: double
+      nullable: true
+    measured:
+      type: boolean
+    sampledElapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+    taskGroupId:
+      type: string
+      minLength: 1
+      nullable: true
+CoordinatedRecoveryEffect:
+  type: object
+  description: Independent event identity, not a control write. Outcomes include USEFUL, NO_GAIN, UNKNOWN, DEGRADED, INCOMPARABLE,
+    SUPERSEDED and BARRIER_CAPTURED. Signed measured-progress baseline may be negative. Policy effect labels alone do not
+    prove physical Kafka improvement.
+  required:
+  - eventSequence
+  - coordinate
+  - actionGeneration
+  - outcome
+  - observedElapsedNanos
+  - baselineMedian
+  - taskGroupId
+  properties:
+    eventSequence:
+      type: integer
+      format: int64
+      minimum: 0
+    coordinate: *id001
+    actionGeneration:
+      type: integer
+      format: int64
+      minimum: 0
+      nullable: true
+    outcome:
+      type: string
+      minLength: 1
+    observedElapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+    baselineMedian:
+      type: number
+      format: double
+      nullable: true
+    taskGroupId:
+      type: string
+      minLength: 1
+      nullable: true
+CoordinatedTaskEventsV1:
+  type: object
+  description: Separate bounded CC admission diagnostic, retained after stop/clear and replaced only for the next V2 scope.
+    V1 executions do not append events. Preserve identity, sequence and truncation metadata when collecting.
+  required:
+  - schemaVersion
+  - executionId
+  - clockId
+  - monotonicOriginNanos
+  - firstRetainedSequence
+  - nextSequence
+  - droppedEvents
+  - truncated
+  - finalized
+  - events
+  properties:
+    schemaVersion:
+      type: integer
+      format: int32
+      enum:
+      - 1
+    executionId:
+      type: string
+      minLength: 1
+    clockId:
+      type: string
+      minLength: 1
+      description: Execution identity followed by :coordinated; event elapsedNanos uses the same runtime origin as CC action
+        and progress timestamps.
+    monotonicOriginNanos:
+      type: integer
+      format: int64
+      description: Raw System.nanoTime origin, which may be negative and has no UTC meaning; do not compare origins across
+        processes.
+    firstRetainedSequence:
+      type: integer
+      format: int64
+      minimum: 0
+      description: First retained event sequence, or zero for an empty initial tail.
+    nextSequence:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Exclusive event frontier; starts at zero for each new execution.
+    droppedEvents:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Number evicted from this bounded server tail, equal to nextSequence minus tail size. A collector may already
+        have archived evicted events.
+    truncated:
+      type: boolean
+      description: True once the server has evicted any event; a complete archive still requires a contiguous sequence from
+        zero through finalized nextSequence.
+    finalized:
+      type: boolean
+      description: No more CC task transitions will be appended to this execution scope. This alone does not prove successful
+        Kafka cleanup or completed physical copying.
+    events:
+      type: array
+      items:
+        $ref: '#/CoordinatedTaskEventV1'
+      maxItems: 64
+    stopMark:
+      $ref: '#/CoordinatedStopMarkV1'
+    currentManagerC:
+      type: integer
+      format: int32
+      minimum: 1
+      nullable: true
+      description: Read-only current GLOBAL inter-broker cap from ExecutionConcurrencyManager, refreshed on GET without adding an event. Null after finalization, without an owned gate, or when a concurrent scope change prevents a coherent read. This is not a per-broker cap.
+    currentConfirmedAdmissionC:
+      type: integer
+      format: int32
+      minimum: 0
+      nullable: true
+      description: Read-only last confirmed global admission gate, refreshed on GET independently of task transitions. Zero is possible before initial confirmation. Null after finalization, without an owned gate, or on an incoherent concurrent read.
+CoordinatedStopMarkV1:
+  type: object
+  nullable: true
+  description: Optional immutable stop boundary captured at the winning Executor stop CAS under the task-transition lock,
+    before stop notifications or cancellations. Uses its enclosing executionId, clockId and monotonicOriginNanos.
+    Absence never explains aborted tasks. USER_REQUEST includes REST stop at the experiment horizon; INTERNAL never
+    proves operator-requested cancellation. This is diagnostic only and does not change control or cleanup behavior.
+  required:
+  - elapsedNanos
+  - beforeSequence
+  - cause
+  properties:
+    elapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+    beforeSequence:
+      type: integer
+      format: int64
+      minimum: 0
+      description: Next task-event sequence at stop. Lower sequences occurred before stop; equal or higher sequences after stop.
+    cause:
+      type: string
+      enum:
+      - USER_REQUEST
+      - INTERNAL
+CoordinatedTaskEventV1:
+  type: object
+  description: Detached event emitted under the real TaskManager state-transition lock; no values are inferred from polling
+    frequency or log timestamps.
+  required:
+  - sequence
+  - elapsedNanos
+  - kind
+  - taskId
+  - topic
+  - partition
+  - sourceBroker
+  - targetBrokers
+  - activeBefore
+  - activeAfter
+  - actualManagerC
+  - confirmedAdmissionC
+  - effectiveAdmissionC
+  properties:
+    sequence:
+      type: integer
+      format: int64
+      minimum: 0
+    elapsedNanos:
+      type: integer
+      format: int64
+      minimum: 0
+    kind:
+      type: string
+      enum:
+      - ADMITTED
+      - COMPLETED
+      - ABORTING
+      - ABORTED
+      - DEAD
+      description: ADMITTED means the actual CC gate/IN_PROGRESS transition, not Kafka API acknowledgement or observed copying.
+        Other kinds describe real CC tracker transitions.
+    taskId:
+      type: integer
+      format: int64
+      minimum: 0
+    topic:
+      type: string
+      minLength: 1
+    partition:
+      type: integer
+      format: int32
+      minimum: 0
+    sourceBroker:
+      type: integer
+      format: int32
+      minimum: -1
+      description: Proposal old-leader broker ID; -1 is possible when the old leader was unknown.
+    targetBrokers:
+      type: array
+      items:
+        type: integer
+        format: int32
+        minimum: 0
+    activeBefore:
+      type: integer
+      format: int32
+      minimum: 0
+      description: Actual CC inter-broker IN_PROGRESS plus ABORTING count immediately before this tracker transition.
+    activeAfter:
+      type: integer
+      format: int32
+      minimum: 0
+      description: Actual CC inter-broker IN_PROGRESS plus ABORTING count immediately after this tracker transition.
+    actualManagerC:
+      type: integer
+      format: int32
+      minimum: 1
+    confirmedAdmissionC:
+      type: integer
+      format: int32
+      minimum: 0
+    effectiveAdmissionC:
+      type: integer
+      format: int32
+      minimum: 0
+      description: Minimum of the actual manager cap and last confirmed admission cap. ADMITTED is captured under the selection/mark
+        and manager locks.

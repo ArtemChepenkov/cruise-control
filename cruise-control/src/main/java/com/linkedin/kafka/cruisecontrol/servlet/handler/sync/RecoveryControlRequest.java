@@ -32,7 +32,8 @@ public final class RecoveryControlRequest extends AbstractRequest {
 
   @Override
   protected RecoveryControlStatus getResponse(CruiseControlRequestContext requestContext) {
-    return new RecoveryControlStatus(_cruiseControl.recoveryControlState());
+    return new RecoveryControlStatus(_cruiseControl.recoveryControlState(), _cruiseControl.coordinatedRecoveryControlState(),
+        _cruiseControl.coordinatedTaskEvents());
   }
 
   @Override

@@ -14,6 +14,7 @@ import com.linkedin.kafka.cruisecontrol.config.RequestParameterWrapper;
 import com.linkedin.kafka.cruisecontrol.config.constants.WebServerConfig;
 import com.linkedin.kafka.cruisecontrol.servlet.CruiseControlEndPoint;
 import com.linkedin.kafka.cruisecontrol.servlet.UserRequestException;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlOwnershipException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import java.io.IOException;
@@ -32,6 +33,10 @@ import static com.linkedin.kafka.cruisecontrol.servlet.KafkaCruiseControlServlet
 import static com.linkedin.kafka.cruisecontrol.servlet.KafkaCruiseControlServletUtils.handleUserRequestException;
 import static com.linkedin.kafka.cruisecontrol.servlet.KafkaCruiseControlServletUtils.requestParameterFor;
 import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.hasValidParameterNames;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.wantJSON;
+import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils.wantResponseSchema;
+import static com.linkedin.kafka.cruisecontrol.servlet.response.ResponseUtils.writeErrorResponse;
+import static javax.servlet.http.HttpServletResponse.SC_CONFLICT;
 
 public class KafkaCruiseControlRequestHandler {
 
@@ -77,6 +82,8 @@ public class KafkaCruiseControlRequestHandler {
                         throw new IllegalArgumentException("Unsupported request method: " + context.getMethod() + ".");
                 }
             }
+        } catch (RecoveryControlOwnershipException conflict) {
+            writeErrorResponse(context, conflict, conflict.getMessage(), SC_CONFLICT, wantJSON(context), wantResponseSchema(context));
         } catch (UserRequestException ure) {
             String errorMessage = handleUserRequestException(ure, context);
             LOG.error(errorMessage, ure);

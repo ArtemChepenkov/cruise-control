@@ -514,6 +514,10 @@ public final class ExecutorConfig {
       + " Set to false to keep the external agent reassignment and skip starting the execution.";
 
   public static final String RECOVERY_CONTROL_ENABLED_CONFIG = "recovery.control.enabled";
+  public static final String RECOVERY_CONTROL_V2_ENABLED_CONFIG = "recovery.control.v2.enabled";
+  public static final String RECOVERY_CONTROL_OBSERVATION_URL_CONFIG = "recovery.control.observation.url";
+  public static final String RECOVERY_CONTROL_BARRIER_URL_CONFIG = "recovery.control.barrier.url";
+  public static final String RECOVERY_CONTROL_RESOURCE_URL_CONFIG = "recovery.control.resource.url";
   public static final String RECOVERY_CONTROL_POLICY_CLASS_CONFIG = "recovery.control.policy.class";
   public static final String RECOVERY_CONTROL_SLO_METRICS_PROVIDER_CLASS_CONFIG = "recovery.control.slo.metrics.provider.class";
   public static final String RECOVERY_CONTROL_SLO_URL_CONFIG = "recovery.control.slo.url";
@@ -879,6 +883,14 @@ public final class ExecutorConfig {
   private static void defineRecoveryControl(ConfigDef configDef) {
     configDef.define(RECOVERY_CONTROL_ENABLED_CONFIG, ConfigDef.Type.BOOLEAN, false,
                      ConfigDef.Importance.HIGH, "Enable adaptive replica recovery throttling.")
+             .define(RECOVERY_CONTROL_V2_ENABLED_CONFIG, ConfigDef.Type.BOOLEAN, false,
+                     ConfigDef.Importance.HIGH, "Allow explicit coordinated V2 recovery requests; disabled by default.")
+             .define(RECOVERY_CONTROL_OBSERVATION_URL_CONFIG, ConfigDef.Type.STRING, null,
+                     ConfigDef.Importance.HIGH, "V2 observations URL; independent of the legacy SLO URL.")
+             .define(RECOVERY_CONTROL_BARRIER_URL_CONFIG, ConfigDef.Type.STRING, null,
+                     ConfigDef.Importance.HIGH, "V2 source-local barrier endpoint.")
+             .define(RECOVERY_CONTROL_RESOURCE_URL_CONFIG, ConfigDef.Type.STRING, null,
+                     ConfigDef.Importance.MEDIUM, "Optional Runner resource-observation cache URL.")
              .define(RECOVERY_CONTROL_POLICY_CLASS_CONFIG, ConfigDef.Type.CLASS, null,
                      ConfigDef.Importance.MEDIUM, "Optional class that decides the replica recovery throttle.")
              .define(RECOVERY_CONTROL_SLO_METRICS_PROVIDER_CLASS_CONFIG, ConfigDef.Type.CLASS, null,

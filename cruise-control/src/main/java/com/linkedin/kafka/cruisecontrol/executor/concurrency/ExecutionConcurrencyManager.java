@@ -259,6 +259,10 @@ public class ExecutionConcurrencyManager {
   public synchronized void setClusterInterBrokerPartitionMovementConcurrency(
       Integer requestedClusterInterBrokerPartitionMovementConcurrency) {
     if (requestedClusterInterBrokerPartitionMovementConcurrency != null
+        && requestedClusterInterBrokerPartitionMovementConcurrency <= 0) {
+      throw new IllegalArgumentException("Cluster inter-broker movement concurrency must be positive or null");
+    }
+    if (requestedClusterInterBrokerPartitionMovementConcurrency != null
         && requestedClusterInterBrokerPartitionMovementConcurrency > _clusterMovementConcurrency) {
       throw new IllegalArgumentException("Attempt to set max inter-broker partition movements ["
                                          + requestedClusterInterBrokerPartitionMovementConcurrency
@@ -266,6 +270,16 @@ public class ExecutionConcurrencyManager {
                                          + _clusterMovementConcurrency + "].");
     }
     _requestedClusterInterBrokerPartitionMovementConcurrency = requestedClusterInterBrokerPartitionMovementConcurrency;
+  }
+
+  /** @return the nullable override, preserving stock/default semantics for ownership restoration */
+  public synchronized Integer requestedClusterInterBrokerPartitionMovementConcurrency() {
+    return _requestedClusterInterBrokerPartitionMovementConcurrency;
+  }
+
+  /** @return the immutable hard cluster movement bound */
+  public int clusterMovementConcurrency() {
+    return _clusterMovementConcurrency;
   }
 
   /**

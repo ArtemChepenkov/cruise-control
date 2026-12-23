@@ -28,9 +28,13 @@ import com.linkedin.kafka.cruisecontrol.exception.KafkaCruiseControlException;
 import com.linkedin.kafka.cruisecontrol.exception.OngoingExecutionException;
 import com.linkedin.kafka.cruisecontrol.executor.ConcurrencyType;
 import com.linkedin.kafka.cruisecontrol.executor.ExecutionProposal;
+import com.linkedin.kafka.cruisecontrol.executor.ExecutionTaskManager.CoordinatedTaskEvents;
 import com.linkedin.kafka.cruisecontrol.executor.Executor;
 import com.linkedin.kafka.cruisecontrol.executor.ExecutorState;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.RecoveryControlState;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedPolicyModel.Status;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.CoordinatedExecutionRequest;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.PreparedCoordinatedRequest;
 import com.linkedin.kafka.cruisecontrol.executor.strategy.ReplicaMovementStrategy;
 import com.linkedin.kafka.cruisecontrol.model.ClusterModel;
 import com.linkedin.kafka.cruisecontrol.model.ModelParameters;
@@ -727,6 +731,63 @@ public class KafkaCruiseControl {
     } else {
       failGeneratingProposalsForExecution(uuid);
     }
+  }
+
+  /**
+   * Execute an explicitly prepared V2 rebalance; legacy overloads retain their existing meaning.
+   * @param proposals optimized partition assignments
+   * @param unthrottledBrokers existing per-broker concurrency exemptions
+   * @param isKafkaAssignerMode existing planner mode
+   * @param concurrentInterBrokerPartitionMovements static per-broker cap
+   * @param maxInterBrokerPartitionMovements optional hard operation cap
+   * @param concurrentIntraBrokerPartitionMovements static disk-movement cap
+   * @param clusterConcurrentLeaderMovements static cluster leadership cap
+   * @param brokerConcurrentLeaderMovements static broker leadership cap
+   * @param executionProgressCheckIntervalMs existing execution progress interval
+   * @param replicaMovementStrategy pending-task ordering strategy
+   * @param replicationThrottle legacy request field; V2 uses its pinned initial profile
+   * @param isTriggeredByUserRequest whether a user requested the operation
+   * @param uuid operation identity
+   * @param skipInterBrokerReplicaConcurrencyAdjustment existing adjuster option
+   * @param prepared validated V2 request and source settings
+   */
+  public void executeProposals(Set<ExecutionProposal> proposals, Set<Integer> unthrottledBrokers, boolean isKafkaAssignerMode,
+                              Integer concurrentInterBrokerPartitionMovements, Integer maxInterBrokerPartitionMovements,
+                              Integer concurrentIntraBrokerPartitionMovements, Integer clusterConcurrentLeaderMovements,
+                              Integer brokerConcurrentLeaderMovements, Long executionProgressCheckIntervalMs,
+                              ReplicaMovementStrategy replicaMovementStrategy, Long replicationThrottle, boolean isTriggeredByUserRequest,
+                              String uuid, boolean skipInterBrokerReplicaConcurrencyAdjustment, PreparedCoordinatedRequest prepared)
+      throws OngoingExecutionException {
+    if (prepared == null) {
+      throw new IllegalArgumentException("prepared V2 request is required");
+    }
+    if (hasProposalsToExecute(proposals, uuid)) {
+      _executor.executeProposals(proposals, unthrottledBrokers, null, _loadMonitor, concurrentInterBrokerPartitionMovements,
+          maxInterBrokerPartitionMovements, concurrentIntraBrokerPartitionMovements, clusterConcurrentLeaderMovements,
+          brokerConcurrentLeaderMovements, executionProgressCheckIntervalMs, replicaMovementStrategy, replicationThrottle,
+          isTriggeredByUserRequest, uuid, isKafkaAssignerMode, skipInterBrokerReplicaConcurrencyAdjustment, prepared);
+    } else {
+      failGeneratingProposalsForExecution(uuid);
+    }
+  }
+
+  /**
+   * Perform bounded source validation before execution is submitted.
+   * @param request explicit V2 mode/session/hash
+   * @return immutable preflight evidence, without acquiring controls
+   */
+  public PreparedCoordinatedRequest prepareCoordinatedRecovery(CoordinatedExecutionRequest request) {
+    return _executor.prepareCoordinatedRecovery(request);
+  }
+
+  /** @return the independently cached V2 status, including terminal cleanup evidence */
+  public Status coordinatedRecoveryControlState() {
+    return _executor.coordinatedRecoveryControlState();
+  }
+
+  /** @return real CC admission transitions, without implying Kafka acknowledgement or physical copying */
+  public CoordinatedTaskEvents coordinatedTaskEvents() {
+    return _executor.coordinatedTaskEvents();
   }
 
   /** @return the adaptive recovery snapshot, or null when no adaptive movement is active */

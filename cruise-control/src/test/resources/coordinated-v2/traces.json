@@ -1,0 +1,2245 @@
+{
+  "schemaVersion": 1,
+  "scope": "Pure policy decision replay only. Recorded confirmations are input facts and do not prove Kafka application or measured benefit.",
+  "controlSettings": {
+    "slo": {
+      "produceP99Ms": 2500.0,
+      "maxErrorRate": 0.03,
+      "maxViolationTime": "PT1M30S",
+      "maxViolationAreaMsSeconds": 180000.0
+    },
+    "recovery": {
+      "throttlePolicy": "FIXED",
+      "adaptiveThrottleEnabled": false,
+      "riskOrderingEnabled": false,
+      "initialThrottleMiBps": 1,
+      "minThrottleMiBps": 1,
+      "maxThrottleMiBps": 4,
+      "additiveStepMiBps": 1,
+      "maxChangeMiBps": 2,
+      "multiplicativeDecrease": 0.7,
+      "controlInterval": "PT2S",
+      "metricsWindow": "PT15S",
+      "staleGrace": "PT6S",
+      "safeFallbackThrottleMiBps": 1,
+      "healthySloRatio": 0.85,
+      "healthyWindows": 2,
+      "minimumObservations": 100,
+      "cooldown": "PT4S",
+      "progressFloorMiBps": 1,
+      "minProgressMiBps": 1,
+      "noProgressWindows": 3,
+      "requiredCopies": 3,
+      "requiredDomains": 3,
+      "execution": {
+        "operation": "REBALANCE",
+        "goal": "RackAwareGoal",
+        "excludedTopics": null,
+        "concurrentMovements": 6,
+        "maxClusterMovements": 6,
+        "stockConcurrencyAdjusterEnabled": false,
+        "brokerId": null,
+        "destinationBrokerIds": null
+      },
+      "control": {
+        "mode": "COORDINATED",
+        "throttle": {
+          "initialBytesPerSecond": 1048576,
+          "minBytesPerSecond": 1048576,
+          "maxBytesPerSecond": 4194304,
+          "fallbackBytesPerSecond": 1048576,
+          "additiveStepBytesPerSecond": 1048576,
+          "startupMultiplier": 2.0,
+          "decreaseFactor": 0.7,
+          "maxIncreaseStepBytesPerSecond": 2097152,
+          "maxDecreaseStepBytesPerSecond": 2097152
+        },
+        "concurrency": {
+          "initial": 2,
+          "min": 1,
+          "max": 6,
+          "step": 1,
+          "period": "PT15S",
+          "probeWindow": "PT15S",
+          "minProgressSamples": 3,
+          "minGainRatio": 0.1,
+          "maxOfferedRpsChangeRatio": 0.2,
+          "saturationRatio": 0.9,
+          "saturationSamples": 2
+        },
+        "observation": {
+          "fastPeriod": "PT2S",
+          "epoch": "PT2S",
+          "sloWindow": "PT15S",
+          "minSuccessfulSamples": 100,
+          "minEpochSamples": 20,
+          "maxSnapshotAge": "PT6S",
+          "maxRetainedEpochs": 64,
+          "maxRetainedBarriers": 8
+        },
+        "reaction": {
+          "healthyRatio": 0.85,
+          "healthyEpochs": 2,
+          "shortEwma": "PT4S",
+          "longEwma": "PT20S",
+          "trendRatio": 1.25,
+          "trendEpochs": 2,
+          "earlyErrorCount": 3,
+          "minErrorEpochCompletions": 20,
+          "newlyOverdueCount": 3,
+          "settleTime": "PT4S",
+          "minIncreaseInterval": "PT4S",
+          "startupEnabled": true,
+          "earlySignalsEnabled": true
+        },
+        "progress": {
+          "minBytesPerSecond": 1048576,
+          "stalledFor": "PT20S"
+        }
+      }
+    }
+  },
+  "traces": [
+    {
+      "name": "irregular-epochs-and-cached-duplicate",
+      "initialState": {
+        "phase": "OBSERVING",
+        "admissionState": "WITHIN_LIMIT",
+        "startupExited": false,
+        "healthyEpochs": 0,
+        "trendEpochs": 0,
+        "shortEwma": null,
+        "longEwma": null,
+        "ewmaEndNanos": null,
+        "source": {
+          "sessionId": null,
+          "sourceInstanceId": null,
+          "sourceGeneration": -1,
+          "snapshotSequence": -1,
+          "epochSequence": -1,
+          "epochEndNanos": -1
+        },
+        "action": {
+          "generation": -1,
+          "barrier": null,
+          "adjusted": false,
+          "lastConfirmedNanos": null,
+          "lastIncreaseNanos": null,
+          "lastConcurrencyNanos": null
+        },
+        "progress": {
+          "sampledNanos": null,
+          "lowSinceNanos": null,
+          "taskGroupId": null,
+          "history": [],
+          "measured": false
+        },
+        "probe": null,
+        "rateEffect": null,
+        "probeBlock": null,
+        "resources": {
+          "sourceGeneration": -1,
+          "cursors": {}
+        },
+        "startedNanos": null,
+        "recovering": false
+      },
+      "events": [
+        {
+          "input": {
+            "nowNanos": 20000000000,
+            "receivedNanos": 20000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 1,
+              "generatedAt": "2026-11-29T00:00:20Z",
+              "sourceElapsedNanos": 20000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 18000000000,
+                  "endElapsedNanos": 20000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 100,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 1048576,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": null,
+            "advancedNanos": 20000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "OBSERVING",
+            "rateBytesPerSecond": 1048576,
+            "concurrency": 2,
+            "phase": "STARTUP",
+            "healthyEpochs": 1,
+            "shortEwma": 100
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 23500000000,
+            "receivedNanos": 23500000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 2,
+              "generatedAt": "2026-11-29T00:00:23.500000Z",
+              "sourceElapsedNanos": 23500000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 18000000000,
+                  "endElapsedNanos": 20000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 100,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 20000000000,
+                  "endElapsedNanos": 23500000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 300,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 1048576,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": null,
+            "advancedNanos": 23500000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "RATE",
+            "reason": "STARTUP_INCREASE",
+            "rateBytesPerSecond": 2097152,
+            "concurrency": 2,
+            "phase": "STARTUP",
+            "healthyEpochs": 2,
+            "shortEwma": 216.6275960642983
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 24600000000,
+            "receivedNanos": 24600000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 2,
+              "generatedAt": "2026-11-29T00:00:23.500000Z",
+              "sourceElapsedNanos": 23500000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 18000000000,
+                  "endElapsedNanos": 20000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 100,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 20000000000,
+                  "endElapsedNanos": 23500000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 300,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 1048576,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": null,
+            "advancedNanos": 23500000000,
+            "newSequence": false
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "OBSERVING",
+            "rateBytesPerSecond": 1048576,
+            "concurrency": 2,
+            "phase": "STARTUP",
+            "healthyEpochs": 2,
+            "shortEwma": 216.6275960642983
+          }
+        }
+      ]
+    },
+    {
+      "name": "old-cohort-after-new-barrier",
+      "initialState": {
+        "phase": "OBSERVING",
+        "admissionState": "WITHIN_LIMIT",
+        "startupExited": false,
+        "healthyEpochs": 0,
+        "trendEpochs": 0,
+        "shortEwma": null,
+        "longEwma": null,
+        "ewmaEndNanos": null,
+        "source": {
+          "sessionId": null,
+          "sourceInstanceId": null,
+          "sourceGeneration": -1,
+          "snapshotSequence": -1,
+          "epochSequence": -1,
+          "epochEndNanos": -1
+        },
+        "action": {
+          "generation": -1,
+          "barrier": null,
+          "adjusted": false,
+          "lastConfirmedNanos": null,
+          "lastIncreaseNanos": null,
+          "lastConcurrencyNanos": null
+        },
+        "progress": {
+          "sampledNanos": null,
+          "lowSinceNanos": null,
+          "taskGroupId": null,
+          "history": [],
+          "measured": false
+        },
+        "probe": null,
+        "rateEffect": null,
+        "probeBlock": null,
+        "resources": {
+          "sourceGeneration": -1,
+          "cursors": {}
+        },
+        "startedNanos": null,
+        "recovering": false
+      },
+      "events": [
+        {
+          "input": {
+            "nowNanos": 24000000000,
+            "receivedNanos": 24000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 11,
+              "generatedAt": "2026-11-29T00:00:24Z",
+              "sourceElapsedNanos": 24000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 7,
+                  "startElapsedNanos": 12000000000,
+                  "endElapsedNanos": 14000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": {
+                "loadSessionId": "load-session-1",
+                "sourceInstanceId": "source-instance-1",
+                "actionGeneration": 1,
+                "plannedAfterElapsedNanos": 10000000000,
+                "capturedAt": "2026-11-29T00:00:10Z"
+              },
+              "postBarrierSlo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "postBarrierEpochs": [
+                {
+                  "sequence": 7,
+                  "startElapsedNanos": 12000000000,
+                  "endElapsedNanos": 14000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 2097152,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": {
+              "executionId": "replay-execution",
+              "decisionNumber": 2,
+              "actionGeneration": 2,
+              "coordinate": "RATE",
+              "before": {
+                "rateBytesPerSecond": 1048576,
+                "concurrency": 2
+              },
+              "target": {
+                "rateBytesPerSecond": 2097152,
+                "concurrency": 2
+              },
+              "reason": "RECORDED_CONFIRMATION",
+              "status": "CONFIRMED",
+              "decidedElapsedNanos": 20000000000,
+              "applyStartedElapsedNanos": 20000000000,
+              "confirmedElapsedNanos": 20000000000,
+              "barrier": null,
+              "brokerStatuses": {}
+            },
+            "observationBarrier": {
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "actionGeneration": 2,
+              "plannedAfterElapsedNanos": 20000000000,
+              "capturedAt": "2026-11-29T00:00:20Z"
+            },
+            "advancedNanos": 24000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "AWAITING_BARRIER_COHORT",
+            "rateBytesPerSecond": 2097152,
+            "concurrency": 2,
+            "phase": "EVALUATING_ACTION",
+            "healthyEpochs": 0
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 26000000000,
+            "receivedNanos": 26000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 12,
+              "generatedAt": "2026-11-29T00:00:26Z",
+              "sourceElapsedNanos": 26000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 7,
+                  "startElapsedNanos": 12000000000,
+                  "endElapsedNanos": 14000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": {
+                "loadSessionId": "load-session-1",
+                "sourceInstanceId": "source-instance-1",
+                "actionGeneration": 1,
+                "plannedAfterElapsedNanos": 10000000000,
+                "capturedAt": "2026-11-29T00:00:10Z"
+              },
+              "postBarrierSlo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "postBarrierEpochs": [
+                {
+                  "sequence": 7,
+                  "startElapsedNanos": 12000000000,
+                  "endElapsedNanos": 14000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 2097152,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": {
+              "executionId": "replay-execution",
+              "decisionNumber": 2,
+              "actionGeneration": 2,
+              "coordinate": "RATE",
+              "before": {
+                "rateBytesPerSecond": 1048576,
+                "concurrency": 2
+              },
+              "target": {
+                "rateBytesPerSecond": 2097152,
+                "concurrency": 2
+              },
+              "reason": "RECORDED_CONFIRMATION",
+              "status": "CONFIRMED",
+              "decidedElapsedNanos": 20000000000,
+              "applyStartedElapsedNanos": 20000000000,
+              "confirmedElapsedNanos": 20000000000,
+              "barrier": null,
+              "brokerStatuses": {}
+            },
+            "observationBarrier": {
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "actionGeneration": 2,
+              "plannedAfterElapsedNanos": 20000000000,
+              "capturedAt": "2026-11-29T00:00:20Z"
+            },
+            "advancedNanos": 26000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "AWAITING_BARRIER_COHORT",
+            "rateBytesPerSecond": 2097152,
+            "concurrency": 2,
+            "phase": "EVALUATING_ACTION",
+            "healthyEpochs": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "severe-overdue-during-growth-pause",
+      "initialState": {
+        "phase": "OBSERVING",
+        "admissionState": "WITHIN_LIMIT",
+        "startupExited": false,
+        "healthyEpochs": 0,
+        "trendEpochs": 0,
+        "shortEwma": null,
+        "longEwma": null,
+        "ewmaEndNanos": null,
+        "source": {
+          "sessionId": null,
+          "sourceInstanceId": null,
+          "sourceGeneration": -1,
+          "snapshotSequence": -1,
+          "epochSequence": -1,
+          "epochEndNanos": -1
+        },
+        "action": {
+          "generation": -1,
+          "barrier": null,
+          "adjusted": false,
+          "lastConfirmedNanos": null,
+          "lastIncreaseNanos": null,
+          "lastConcurrencyNanos": null
+        },
+        "progress": {
+          "sampledNanos": null,
+          "lowSinceNanos": null,
+          "taskGroupId": null,
+          "history": [],
+          "measured": false
+        },
+        "probe": null,
+        "rateEffect": null,
+        "probeBlock": null,
+        "resources": {
+          "sourceGeneration": -1,
+          "cursors": {}
+        },
+        "startedNanos": null,
+        "recovering": false
+      },
+      "events": [
+        {
+          "input": {
+            "nowNanos": 20000000000,
+            "receivedNanos": 20000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 1,
+              "generatedAt": "2026-11-29T00:00:20Z",
+              "sourceElapsedNanos": 20000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 18000000000,
+                  "endElapsedNanos": 20000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 100,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 1048576,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": null,
+            "advancedNanos": 20000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "OBSERVING",
+            "rateBytesPerSecond": 1048576,
+            "concurrency": 2,
+            "phase": "STARTUP"
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 22000000000,
+            "receivedNanos": 22000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 2,
+              "generatedAt": "2026-11-29T00:00:22Z",
+              "sourceElapsedNanos": 22000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 18000000000,
+                  "endElapsedNanos": 20000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 100,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 20000000000,
+                  "endElapsedNanos": 22000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 1048576,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": null,
+            "advancedNanos": 22000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "RATE",
+            "reason": "STARTUP_INCREASE",
+            "rateBytesPerSecond": 2097152,
+            "concurrency": 2,
+            "phase": "STARTUP"
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 24000000000,
+            "receivedNanos": 24000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 3,
+              "generatedAt": "2026-11-29T00:00:24Z",
+              "sourceElapsedNanos": 24000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 18000000000,
+                  "endElapsedNanos": 20000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 100,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 20000000000,
+                  "endElapsedNanos": 22000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 3,
+                  "startElapsedNanos": 22000000000,
+                  "endElapsedNanos": 24000000000,
+                  "aggregates": {
+                    "completed": 20,
+                    "successful": 20,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 3
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": {
+                "loadSessionId": "load-session-1",
+                "sourceInstanceId": "source-instance-1",
+                "actionGeneration": 1,
+                "plannedAfterElapsedNanos": 22000000000,
+                "capturedAt": "2026-11-29T00:00:22Z"
+              },
+              "postBarrierSlo": {
+                "completed": 20,
+                "successful": 20,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "postBarrierEpochs": [
+                {
+                  "sequence": 3,
+                  "startElapsedNanos": 22000000000,
+                  "endElapsedNanos": 24000000000,
+                  "aggregates": {
+                    "completed": 20,
+                    "successful": 20,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 3
+                }
+              ],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 2097152,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": {
+              "executionId": "replay-execution",
+              "decisionNumber": 1,
+              "actionGeneration": 1,
+              "coordinate": "RATE",
+              "before": {
+                "rateBytesPerSecond": 1048576,
+                "concurrency": 2
+              },
+              "target": {
+                "rateBytesPerSecond": 2097152,
+                "concurrency": 2
+              },
+              "reason": "RECORDED_CONFIRMATION",
+              "status": "CONFIRMED",
+              "decidedElapsedNanos": 22000000000,
+              "applyStartedElapsedNanos": 22000000000,
+              "confirmedElapsedNanos": 22000000000,
+              "barrier": null,
+              "brokerStatuses": {}
+            },
+            "observationBarrier": {
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "actionGeneration": 1,
+              "plannedAfterElapsedNanos": 22000000000,
+              "capturedAt": "2026-11-29T00:00:22Z"
+            },
+            "advancedNanos": 24000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "RATE",
+            "reason": "NEWLY_OVERDUE",
+            "rateBytesPerSecond": 1468006,
+            "concurrency": 2,
+            "phase": "BACKING_OFF",
+            "startupExited": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "concurrency-probe-then-rate-protection",
+      "initialState": {
+        "phase": "TRACKING",
+        "admissionState": "WITHIN_LIMIT",
+        "startupExited": true,
+        "healthyEpochs": 1,
+        "trendEpochs": 0,
+        "shortEwma": 1000,
+        "longEwma": 1000,
+        "ewmaEndNanos": 20000000000,
+        "source": {
+          "sessionId": "load-session-1",
+          "sourceInstanceId": "source-instance-1",
+          "sourceGeneration": 0,
+          "snapshotSequence": 1,
+          "epochSequence": 1,
+          "epochEndNanos": 20000000000
+        },
+        "action": {
+          "generation": -1,
+          "barrier": null,
+          "adjusted": false,
+          "lastConfirmedNanos": null,
+          "lastIncreaseNanos": null,
+          "lastConcurrencyNanos": null
+        },
+        "progress": {
+          "sampledNanos": 20000000000,
+          "lowSinceNanos": null,
+          "taskGroupId": "plan",
+          "history": [
+            {
+              "sampledNanos": 16000000000,
+              "netBytesPerSecond": 2097152,
+              "taskGroupId": "plan",
+              "applied": {
+                "rateBytesPerSecond": 4194304,
+                "concurrency": 2
+              }
+            },
+            {
+              "sampledNanos": 18000000000,
+              "netBytesPerSecond": 2097152,
+              "taskGroupId": "plan",
+              "applied": {
+                "rateBytesPerSecond": 4194304,
+                "concurrency": 2
+              }
+            },
+            {
+              "sampledNanos": 20000000000,
+              "netBytesPerSecond": 2097152,
+              "taskGroupId": "plan",
+              "applied": {
+                "rateBytesPerSecond": 4194304,
+                "concurrency": 2
+              }
+            }
+          ],
+          "measured": true
+        },
+        "probe": null,
+        "rateEffect": null,
+        "probeBlock": null,
+        "resources": {
+          "sourceGeneration": -1,
+          "cursors": {}
+        },
+        "startedNanos": 0,
+        "recovering": false
+      },
+      "events": [
+        {
+          "input": {
+            "nowNanos": 22000000000,
+            "receivedNanos": 22000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 2,
+              "generatedAt": "2026-11-29T00:00:22Z",
+              "sourceElapsedNanos": 22000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 20000000000,
+                  "endElapsedNanos": 22000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": {
+              "remainingBytes": 104857600,
+              "netBytesPerSecond": 2097152,
+              "measured": true,
+              "sampledNanos": 22000000000,
+              "taskGroupId": "plan",
+              "active": 2,
+              "pending": 10
+            },
+            "applied": {
+              "rateBytesPerSecond": 4194304,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": null,
+            "advancedNanos": 22000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "CONCURRENCY",
+            "reason": "CONCURRENCY_PROBE",
+            "rateBytesPerSecond": 4194304,
+            "concurrency": 3,
+            "phase": "EVALUATING_ACTION",
+            "probeOutcome": "RUNNING"
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 24000000000,
+            "receivedNanos": 24000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 3,
+              "generatedAt": "2026-11-29T00:00:24Z",
+              "sourceElapsedNanos": 24000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 20000000000,
+                  "endElapsedNanos": 22000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 3,
+                  "startElapsedNanos": 22000000000,
+                  "endElapsedNanos": 24000000000,
+                  "aggregates": {
+                    "completed": 20,
+                    "successful": 20,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 3
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": {
+                "loadSessionId": "load-session-1",
+                "sourceInstanceId": "source-instance-1",
+                "actionGeneration": 1,
+                "plannedAfterElapsedNanos": 22000000000,
+                "capturedAt": "2026-11-29T00:00:22Z"
+              },
+              "postBarrierSlo": {
+                "completed": 20,
+                "successful": 20,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "postBarrierEpochs": [
+                {
+                  "sequence": 3,
+                  "startElapsedNanos": 22000000000,
+                  "endElapsedNanos": 24000000000,
+                  "aggregates": {
+                    "completed": 20,
+                    "successful": 20,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 3
+                }
+              ],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": {
+              "remainingBytes": 104857600,
+              "netBytesPerSecond": 2097152,
+              "measured": true,
+              "sampledNanos": 24000000000,
+              "taskGroupId": "plan",
+              "active": 3,
+              "pending": 10
+            },
+            "applied": {
+              "rateBytesPerSecond": 4194304,
+              "concurrency": 3
+            },
+            "active": 3,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": {
+              "executionId": "replay-execution",
+              "decisionNumber": 1,
+              "actionGeneration": 1,
+              "coordinate": "CONCURRENCY",
+              "before": {
+                "rateBytesPerSecond": 4194304,
+                "concurrency": 2
+              },
+              "target": {
+                "rateBytesPerSecond": 4194304,
+                "concurrency": 3
+              },
+              "reason": "RECORDED_CONFIRMATION",
+              "status": "CONFIRMED",
+              "decidedElapsedNanos": 22000000000,
+              "applyStartedElapsedNanos": 22000000000,
+              "confirmedElapsedNanos": 22000000000,
+              "barrier": null,
+              "brokerStatuses": {}
+            },
+            "observationBarrier": {
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "actionGeneration": 1,
+              "plannedAfterElapsedNanos": 22000000000,
+              "capturedAt": "2026-11-29T00:00:22Z"
+            },
+            "advancedNanos": 24000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "RATE",
+            "reason": "NEWLY_OVERDUE",
+            "rateBytesPerSecond": 2936012,
+            "concurrency": 3,
+            "phase": "BACKING_OFF",
+            "probeOutcome": "SUPERSEDED"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source-restart-needs-new-cohort",
+      "initialState": {
+        "phase": "TRACKING",
+        "admissionState": "WITHIN_LIMIT",
+        "startupExited": true,
+        "healthyEpochs": 5,
+        "trendEpochs": 0,
+        "shortEwma": 1000,
+        "longEwma": 1000,
+        "ewmaEndNanos": 20000000000,
+        "source": {
+          "sessionId": "load-session-1",
+          "sourceInstanceId": "source-instance-1",
+          "sourceGeneration": 0,
+          "snapshotSequence": 10,
+          "epochSequence": 10,
+          "epochEndNanos": 20000000000
+        },
+        "action": {
+          "generation": 1,
+          "barrier": null,
+          "adjusted": true,
+          "lastConfirmedNanos": 20000000000,
+          "lastIncreaseNanos": 20000000000,
+          "lastConcurrencyNanos": 0
+        },
+        "progress": {
+          "sampledNanos": null,
+          "lowSinceNanos": null,
+          "taskGroupId": null,
+          "history": [],
+          "measured": false
+        },
+        "probe": null,
+        "rateEffect": null,
+        "probeBlock": null,
+        "resources": {
+          "sourceGeneration": -1,
+          "cursors": {}
+        },
+        "startedNanos": 0,
+        "recovering": false
+      },
+      "events": [
+        {
+          "input": {
+            "nowNanos": 24000000000,
+            "receivedNanos": 24000000000,
+            "sourceGeneration": 1,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "restarted-source",
+              "snapshotSequence": 1,
+              "generatedAt": "2026-11-29T00:00:02Z",
+              "sourceElapsedNanos": 2000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 0,
+                  "endElapsedNanos": 2000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 2097152,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": {
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "actionGeneration": 1,
+              "plannedAfterElapsedNanos": 20000000000,
+              "capturedAt": "2026-11-29T00:00:20Z"
+            },
+            "advancedNanos": 24000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "AWAITING_BARRIER_COHORT",
+            "rateBytesPerSecond": 2097152,
+            "concurrency": 2,
+            "phase": "EVALUATING_ACTION",
+            "startupExited": true,
+            "healthyEpochs": 0,
+            "qualityFlag": "SOURCE_REINITIALIZED"
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 26000000000,
+            "receivedNanos": 26000000000,
+            "sourceGeneration": 1,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "restarted-source",
+              "snapshotSequence": 2,
+              "generatedAt": "2026-11-29T00:00:04Z",
+              "sourceElapsedNanos": 4000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 0,
+                  "endElapsedNanos": 2000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": {
+                "loadSessionId": "load-session-1",
+                "sourceInstanceId": "restarted-source",
+                "actionGeneration": 1,
+                "plannedAfterElapsedNanos": 0,
+                "capturedAt": "2026-11-29T00:00:00Z"
+              },
+              "postBarrierSlo": {
+                "completed": 60,
+                "successful": 60,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "postBarrierEpochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 0,
+                  "endElapsedNanos": 2000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 2097152,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": {
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "restarted-source",
+              "actionGeneration": 1,
+              "plannedAfterElapsedNanos": 0,
+              "capturedAt": "2026-11-29T00:00:00Z"
+            },
+            "advancedNanos": 26000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "OBSERVING",
+            "rateBytesPerSecond": 2097152,
+            "concurrency": 2,
+            "phase": "OBSERVING",
+            "startupExited": true,
+            "healthyEpochs": 1
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 28000000000,
+            "receivedNanos": 28000000000,
+            "sourceGeneration": 1,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "restarted-source",
+              "snapshotSequence": 3,
+              "generatedAt": "2026-11-29T00:00:06Z",
+              "sourceElapsedNanos": 6000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 120,
+                "successful": 120,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 0,
+                  "endElapsedNanos": 2000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 2000000000,
+                  "endElapsedNanos": 4000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 120,
+                "actuallySubmitted": 120,
+                "completed": 120,
+                "successful": 120,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": {
+                "loadSessionId": "load-session-1",
+                "sourceInstanceId": "restarted-source",
+                "actionGeneration": 1,
+                "plannedAfterElapsedNanos": 0,
+                "capturedAt": "2026-11-29T00:00:00Z"
+              },
+              "postBarrierSlo": {
+                "completed": 120,
+                "successful": 120,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "postBarrierEpochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 0,
+                  "endElapsedNanos": 2000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                },
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 2000000000,
+                  "endElapsedNanos": 4000000000,
+                  "aggregates": {
+                    "completed": 60,
+                    "successful": 60,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 2097152,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": {
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "restarted-source",
+              "actionGeneration": 1,
+              "plannedAfterElapsedNanos": 0,
+              "capturedAt": "2026-11-29T00:00:00Z"
+            },
+            "advancedNanos": 28000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "RATE",
+            "reason": "TRACKING_INCREASE",
+            "rateBytesPerSecond": 3145728,
+            "concurrency": 2,
+            "phase": "TRACKING",
+            "startupExited": true,
+            "healthyEpochs": 2
+          }
+        }
+      ]
+    },
+    {
+      "name": "stop-ignores-late-confirmation",
+      "initialState": {
+        "phase": "OBSERVING",
+        "admissionState": "WITHIN_LIMIT",
+        "startupExited": false,
+        "healthyEpochs": 0,
+        "trendEpochs": 0,
+        "shortEwma": null,
+        "longEwma": null,
+        "ewmaEndNanos": null,
+        "source": {
+          "sessionId": null,
+          "sourceInstanceId": null,
+          "sourceGeneration": -1,
+          "snapshotSequence": -1,
+          "epochSequence": -1,
+          "epochEndNanos": -1
+        },
+        "action": {
+          "generation": -1,
+          "barrier": null,
+          "adjusted": false,
+          "lastConfirmedNanos": null,
+          "lastIncreaseNanos": null,
+          "lastConcurrencyNanos": null
+        },
+        "progress": {
+          "sampledNanos": null,
+          "lowSinceNanos": null,
+          "taskGroupId": null,
+          "history": [],
+          "measured": false
+        },
+        "probe": null,
+        "rateEffect": null,
+        "probeBlock": null,
+        "resources": {
+          "sourceGeneration": -1,
+          "cursors": {}
+        },
+        "startedNanos": null,
+        "recovering": false
+      },
+      "events": [
+        {
+          "input": {
+            "nowNanos": 20000000000,
+            "receivedNanos": 20000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 1,
+              "generatedAt": "2026-11-29T00:00:20Z",
+              "sourceElapsedNanos": 20000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 1,
+                  "startElapsedNanos": 18000000000,
+                  "endElapsedNanos": 20000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 1048576,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": true,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": null,
+            "observationBarrier": null,
+            "advancedNanos": 20000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "STOP",
+            "reason": "SAFETY_STOP",
+            "rateBytesPerSecond": 1048576,
+            "concurrency": 2,
+            "phase": "STOPPING"
+          }
+        },
+        {
+          "input": {
+            "nowNanos": 22000000000,
+            "receivedNanos": 22000000000,
+            "sourceGeneration": 0,
+            "problem": null,
+            "observation": {
+              "schemaVersion": 2,
+              "loadSessionId": "load-session-1",
+              "sourceInstanceId": "source-instance-1",
+              "snapshotSequence": 2,
+              "generatedAt": "2026-11-29T00:00:22Z",
+              "sourceElapsedNanos": 22000000000,
+              "controlHash": "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586",
+              "slo": {
+                "completed": 100,
+                "successful": 100,
+                "errors": 0,
+                "p50Ms": 1000,
+                "p95Ms": 1000,
+                "p99Ms": 1000,
+                "meanSuccessfulMs": 1000,
+                "errorsByType": {}
+              },
+              "epochs": [
+                {
+                  "sequence": 2,
+                  "startElapsedNanos": 20000000000,
+                  "endElapsedNanos": 22000000000,
+                  "aggregates": {
+                    "completed": 100,
+                    "successful": 100,
+                    "errors": 0,
+                    "p50Ms": 1000,
+                    "p95Ms": 1000,
+                    "p99Ms": 1000,
+                    "meanSuccessfulMs": 1000,
+                    "errorsByType": {}
+                  },
+                  "newlyOverdue": 0
+                }
+              ],
+              "rates": {
+                "planned": 100,
+                "actuallySubmitted": 100,
+                "completed": 100,
+                "successful": 100,
+                "offeredRps": 100,
+                "submittedRps": 100,
+                "completedRps": 100,
+                "successfulRps": 100
+              },
+              "pending": {
+                "count": 0,
+                "oldestAgeNanos": null
+              },
+              "barrier": null,
+              "postBarrierSlo": null,
+              "postBarrierEpochs": [],
+              "producerDiagnostics": {},
+              "qualityFlags": []
+            },
+            "progress": null,
+            "applied": {
+              "rateBytesPerSecond": 1048576,
+              "concurrency": 2
+            },
+            "active": 2,
+            "pending": 10,
+            "safety": {
+              "stopRequested": false,
+              "ownershipValid": true,
+              "minIsrStop": false,
+              "admissionCeiling": null
+            },
+            "actionInFlight": false,
+            "lastAction": {
+              "executionId": "replay-execution",
+              "decisionNumber": 99,
+              "actionGeneration": 99,
+              "coordinate": "RATE",
+              "before": {
+                "rateBytesPerSecond": 1048576,
+                "concurrency": 2
+              },
+              "target": {
+                "rateBytesPerSecond": 4194304,
+                "concurrency": 6
+              },
+              "reason": "RECORDED_CONFIRMATION",
+              "status": "CONFIRMED",
+              "decidedElapsedNanos": 18000000000,
+              "applyStartedElapsedNanos": 18000000000,
+              "confirmedElapsedNanos": 18000000000,
+              "barrier": null,
+              "brokerStatuses": {}
+            },
+            "observationBarrier": null,
+            "advancedNanos": 22000000000,
+            "newSequence": true
+          },
+          "expected": {
+            "coordinate": "NONE",
+            "reason": "STOPPING",
+            "rateBytesPerSecond": 1048576,
+            "concurrency": 2,
+            "phase": "STOPPING"
+          }
+        }
+      ]
+    }
+  ]
+}
