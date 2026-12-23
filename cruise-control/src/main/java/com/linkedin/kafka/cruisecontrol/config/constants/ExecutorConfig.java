@@ -515,6 +515,8 @@ public final class ExecutorConfig {
 
   public static final String RECOVERY_CONTROL_ENABLED_CONFIG = "recovery.control.enabled";
   public static final String RECOVERY_CONTROL_V2_ENABLED_CONFIG = "recovery.control.v2.enabled";
+  public static final String RECOVERY_CONTROL_V2_PILOT_ENABLED_CONFIG = "recovery.control.v2.pilot.enabled";
+  public static final String RECOVERY_CONTROL_V2_PILOT_PROFILE_PATH_CONFIG = "recovery.control.v2.pilot.profile.path";
   public static final String RECOVERY_CONTROL_OBSERVATION_URL_CONFIG = "recovery.control.observation.url";
   public static final String RECOVERY_CONTROL_BARRIER_URL_CONFIG = "recovery.control.barrier.url";
   public static final String RECOVERY_CONTROL_RESOURCE_URL_CONFIG = "recovery.control.resource.url";
@@ -885,6 +887,10 @@ public final class ExecutorConfig {
                      ConfigDef.Importance.HIGH, "Enable adaptive replica recovery throttling.")
              .define(RECOVERY_CONTROL_V2_ENABLED_CONFIG, ConfigDef.Type.BOOLEAN, false,
                      ConfigDef.Importance.HIGH, "Allow explicit coordinated V2 recovery requests; disabled by default.")
+             .define(RECOVERY_CONTROL_V2_PILOT_ENABLED_CONFIG, ConfigDef.Type.BOOLEAN, false,
+                     ConfigDef.Importance.LOW, "Isolated actuator-calibration test profile; disabled outside pilot runtimes.")
+             .define(RECOVERY_CONTROL_V2_PILOT_PROFILE_PATH_CONFIG, ConfigDef.Type.STRING, "",
+                     ConfigDef.Importance.LOW, "Read-only immutable pilot JSON path; requires explicit pilot enablement.")
              .define(RECOVERY_CONTROL_OBSERVATION_URL_CONFIG, ConfigDef.Type.STRING, null,
                      ConfigDef.Importance.HIGH, "V2 observations URL; independent of the legacy SLO URL.")
              .define(RECOVERY_CONTROL_BARRIER_URL_CONFIG, ConfigDef.Type.STRING, null,
