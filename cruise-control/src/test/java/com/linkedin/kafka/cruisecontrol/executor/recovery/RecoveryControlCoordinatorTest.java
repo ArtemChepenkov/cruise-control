@@ -42,6 +42,142 @@ import static org.junit.Assert.*;
 /** Independent ticks and immutable completion fences are exercised without Kafka or a wall-clock control loop. */
 public class RecoveryControlCoordinatorTest {
   @Test
+  public void testPilotHoldsEachConfirmedStepAndDoesNotResumeAdaptiveControl() throws Exception {
+    try (Fixture fixture = pilotFixture()) {
+      fixture.start();
+      assertTrue(fixture._coordinator.status().qualityFlags().contains("ACTUATOR_PILOT"));
+      assertEquals("ACTUATOR_PILOT_RATE_STEP_0", fixture._coordinator.status().lastAction().reason());
+      fixture.advanceFresh(29);
+      fixture.tick();
+      assertEquals(1, fixture._coordinator.status().lastAction().actionGeneration());
+      for (int step = 1; step <= 3; step++) {
+        fixture.advanceFresh(step == 1 ? 1 : 30);
+        fixture.awaitGeneration(step + 1);
+        assertEquals("ACTUATOR_PILOT_RATE_STEP_" + step, fixture._coordinator.status().lastAction().reason());
+      }
+      int writes = fixture._backend._writes.get();
+      fixture.advanceFresh(29);
+      fixture.tick();
+      assertNotEquals("ACTUATOR_PILOT_COMPLETE", fixture._coordinator.status().lastDecisionReason());
+      fixture.advanceFresh(1);
+      fixture.tick();
+      assertEquals("ACTUATOR_PILOT_COMPLETE", fixture._coordinator.status().lastDecisionReason());
+      var completion = fixture._coordinator.status().effects().stream()
+          .filter(effect -> "ACTUATOR_PILOT_COMPLETE".equals(effect.outcome())).toList();
+      assertEquals(1, completion.size());
+      assertEquals(Long.valueOf(4), completion.get(0).actionGeneration());
+      assertTrue(completion.get(0).observedElapsedNanos()
+          >= fixture._coordinator.status().lastAction().confirmedElapsedNanos() + TimeUnit.SECONDS.toNanos(30));
+      fixture.advanceFresh(120);
+      fixture.tick();
+      assertEquals(writes, fixture._backend._writes.get());
+      assertEquals(1, fixture._coordinator.status().effects().stream()
+          .filter(effect -> "ACTUATOR_PILOT_COMPLETE".equals(effect.outcome())).count());
+      assertEquals(1048576L, fixture._coordinator.status().applied().rateBytesPerSecond());
+      assertEquals(2, fixture._coordinator.status().applied().concurrency());
+    }
+  }
+
+  @Test
+  public void testPilotHoldStartsAtConfirmationRatherThanDispatch() throws Exception {
+    try (Fixture fixture = pilotFixture()) {
+      fixture.start();
+      CompletableFuture<Void> delayed = new CompletableFuture<>();
+      fixture._backend._writeAck = delayed;
+      try {
+        fixture.advanceFresh(30);
+        fixture.tick();
+        assertEquals(CoordinatedPolicyModel.ActionStatus.APPLYING, fixture._coordinator.status().lastAction().status());
+        fixture.advanceFresh(2);
+        delayed.complete(null);
+        fixture._backend._writeAck = null;
+        fixture.awaitGeneration(2);
+        fixture.advanceFresh(28);
+        fixture.tick();
+        assertEquals(2, fixture._coordinator.status().lastAction().actionGeneration());
+        fixture.advanceFresh(2);
+        fixture.awaitGeneration(3);
+      } finally {
+        delayed.complete(null);
+        fixture._backend._writeAck = null;
+      }
+    }
+  }
+
+  @Test
+  public void testPilotWaitsForCurrentBarrierBeforeDispatchingTheNextStep() throws Exception {
+    try (Fixture fixture = pilotFixture()) {
+      CompletableFuture<CoordinatedObservation.Barrier> blocked = new CompletableFuture<>() {
+        @Override
+        public boolean cancel(boolean interrupt) {
+          return false;
+        }
+      };
+      fixture._source._blockedBarrier = blocked;
+      fixture.start();
+      fixture.advanceFresh(30);
+      fixture.tick();
+      assertEquals(1, fixture._coordinator.status().lastAction().actionGeneration());
+      blocked.complete(new CoordinatedObservation.Barrier("load-session-1", "source", 1, fixture._clock.get(), Instant.EPOCH));
+      fixture._source._blockedBarrier = null;
+      fixture.awaitGeneration(2);
+    }
+  }
+
+  @Test
+  public void testPilotStaleOrReplacedSourceFailsClosedWithoutAnotherStep() throws Exception {
+    for (boolean reset : new boolean[] {false, true}) {
+      try (Fixture fixture = pilotFixture()) {
+        fixture.start();
+        int writes = fixture._backend._writes.get();
+        if (reset) {
+          fixture._source.publish("replacement", 1, null);
+        } else {
+          fixture._clock.addAndGet(TimeUnit.SECONDS.toNanos(7));
+        }
+        fixture.tick();
+        assertTrue(fixture._coordinator.failed());
+        assertTrue(fixture._coordinator.status().lastDecisionReason().startsWith("ACTUATOR_PILOT_SOURCE_"));
+        assertEquals(writes, fixture._backend._writes.get());
+        assertTrue(fixture._stops.get() > 0);
+      }
+    }
+  }
+
+  @Test
+  public void testPilotSafetyStopAndMinIsrTakePriorityOverScheduledStep() throws Exception {
+    for (boolean minIsr : new boolean[] {false, true}) {
+      try (Fixture fixture = pilotFixture()) {
+        fixture.start();
+        int writes = fixture._backend._writes.get();
+        fixture.advanceFresh(30);
+        fixture._coordinator.onSafety(new CoordinatedPolicyModel.Safety(!minIsr, true, minIsr, null));
+        fixture.tick();
+        assertEquals(Phase.STOPPING, fixture._coordinator.status().phase());
+        assertEquals(writes, fixture._backend._writes.get());
+        assertTrue(fixture._stops.get() > 0);
+      }
+    }
+  }
+
+  @Test
+  public void testPilotSafetyCeilingInvalidatesProfileInsteadOfChangingDeclaredStep() throws Exception {
+    try (Fixture fixture = pilotFixture()) {
+      fixture.start();
+      int writes = fixture._backend._writes.get();
+      fixture._coordinator.onSafety(new CoordinatedPolicyModel.Safety(false, true, false, 1));
+      fixture.tick();
+      assertTrue(fixture._coordinator.failed());
+      assertEquals("ACTUATOR_PILOT_SAFETY_CONSTRAINT", fixture._coordinator.status().lastDecisionReason());
+      assertEquals(writes, fixture._backend._writes.get());
+    }
+  }
+
+  private static Fixture pilotFixture() throws Exception {
+    return new Fixture(snapshot -> new AsyncRecoveryProgressSampler.Backlog(100L, true), false, new Backend(), "pilot", true);
+  }
+
+  @Test
   public void testPublishesOptionalBackendCountersRatherThanInferringThemFromCommands() throws Exception {
     Backend backend = new Backend();
     try (Fixture fixture = new Fixture(snapshot -> new AsyncRecoveryProgressSampler.Backlog(100L, true),
@@ -661,6 +797,11 @@ public class RecoveryControlCoordinatorTest {
 
     private Fixture(AsyncRecoveryProgressSampler.MeasurementSource measurement, boolean autoTick,
                     Backend backend, String executionId) throws Exception {
+      this(measurement, autoTick, backend, executionId, false);
+    }
+
+    private Fixture(AsyncRecoveryProgressSampler.MeasurementSource measurement, boolean autoTick,
+                    Backend backend, String executionId, boolean pilot) throws Exception {
       _backend = backend;
       _executionId = executionId;
       try (var fixture = getClass().getResourceAsStream("/coordinated-v2/protocol.json")) {
@@ -670,8 +811,10 @@ public class RecoveryControlCoordinatorTest {
       var progress = new AsyncRecoveryProgressSampler(measurement,
           autoTick ? _settings.observation().fastPeriod() : Duration.ofDays(1), _clock::get);
       var resources = new RecoveryResourceSampler(null, "load-session-1", Duration.ofSeconds(2), Duration.ofSeconds(6), _clock::get);
-      var actuator = new RecoveryActuator(_executionId, _backend, Duration.ofSeconds(1), _clock::get);
-      _coordinator = new RecoveryControlCoordinator(_source, progress, resources, actuator, _clock::get, _stops::incrementAndGet, autoTick);
+      var actuator = new RecoveryActuator(_executionId, _backend, Duration.ofSeconds(pilot ? 10 : 1), _clock::get);
+      var profile = pilot ? CoordinatedPilotProfile.parse(CoordinatedPilotProfileTest.profile(), _settings) : null;
+      _coordinator = new RecoveryControlCoordinator(_source, progress, resources, actuator, _clock::get,
+          _stops::incrementAndGet, cap -> { }, profile, autoTick);
     }
 
     private void start() throws Exception {
@@ -683,6 +826,24 @@ public class RecoveryControlCoordinatorTest {
 
     private void tick() throws Exception {
       _coordinator.tickForTest().get(2, TimeUnit.SECONDS);
+    }
+
+    private void advanceFresh(int seconds) {
+      _clock.addAndGet(TimeUnit.SECONDS.toNanos(seconds));
+      _source.publish("source", 0, _source._cache.value().snapshotSequence() + 1, _coordinator.status().observationBarrier());
+    }
+
+    private void awaitGeneration(long generation) throws Exception {
+      for (int attempt = 0; attempt < 100; attempt++) {
+        tick();
+        var action = _coordinator.status().lastAction();
+        if (action.actionGeneration() == generation && action.status() == CoordinatedPolicyModel.ActionStatus.CONFIRMED) {
+          tick();
+          return;
+        }
+        Thread.sleep(2);
+      }
+      fail("Pilot generation was not confirmed: " + generation);
     }
 
     private AsyncRecoveryProgressSampler.TaskSnapshot tasks() {
@@ -760,6 +921,7 @@ public class RecoveryControlCoordinatorTest {
     private final AtomicInteger _writes = new AtomicInteger();
     private volatile boolean _rejectRestore;
     private volatile CoordinatedPolicyModel.ConfigWrites _configWrites;
+    private volatile CompletableFuture<Void> _writeAck;
 
     @Override
     public CoordinatedPolicyModel.ConfigWrites configWrites() {
@@ -780,7 +942,7 @@ public class RecoveryControlCoordinatorTest {
         return CompletableFuture.failedFuture(new IllegalStateException("restore rejected"));
       }
       _values.putAll(changes);
-      return CompletableFuture.completedFuture(null);
+      return _writeAck == null ? CompletableFuture.completedFuture(null) : _writeAck;
     }
   }
 }

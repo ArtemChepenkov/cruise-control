@@ -32,6 +32,7 @@ import com.linkedin.kafka.cruisecontrol.executor.recovery.ThrottleControlPolicy;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.AsyncRecoveryObservationProvider;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.AsyncRecoveryProgressSampler;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings;
+import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedPilotProfile;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.CoordinatedExecutionRequest;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedSettings.PreparedCoordinatedRequest;
 import com.linkedin.kafka.cruisecontrol.executor.recovery.CoordinatedPolicyModel;
@@ -2061,6 +2062,9 @@ public class Executor {
     private void startCoordinatedRecovery(Set<Integer> deadBrokers)
         throws InterruptedException, ExecutionException, TimeoutException {
       CoordinatedSettings settings = _coordinatedPrepared.observation().settings();
+      CoordinatedPilotProfile pilot = CoordinatedPilotProfile.load(
+          _config.getBoolean(ExecutorConfig.RECOVERY_CONTROL_V2_PILOT_ENABLED_CONFIG),
+          _config.getString(ExecutorConfig.RECOVERY_CONTROL_V2_PILOT_PROFILE_PATH_CONFIG), settings);
       var request = _coordinatedPrepared.request();
       long origin = System.nanoTime();
       LongSupplier elapsed = () -> System.nanoTime() - origin;
@@ -2097,7 +2101,7 @@ public class Executor {
             Executor.this::requestCoordinatedStop, cap -> {
               _executionTaskManager.confirmCoordinatedAdmission(cap);
               _coordinatedAdmissionWakeup.confirmed();
-            });
+            }, pilot);
         _executionTaskManager.beginCoordinatedTaskEvents(_uuid, origin, elapsed);
         _coordinatedCoordinator.onSafety(new CoordinatedPolicyModel.Safety(_stopSignal.get() != NO_STOP_EXECUTION,
             true, false, _coordinatedSafetyCeiling));

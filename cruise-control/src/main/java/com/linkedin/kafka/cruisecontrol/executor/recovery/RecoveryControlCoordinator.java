@@ -48,6 +48,7 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
   private final Runnable _requestExecutionStop;
   private final IntConsumer _admissionConfirmed;
   private final boolean _scheduled;
+  private final CoordinatedPilotProfile _pilot;
   private final CoordinatedRecoveryPolicy _policy = new CoordinatedRecoveryPolicy();
   private final ThreadPoolExecutor _actor;
   private final ScheduledExecutorService _timer;
@@ -98,6 +99,9 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
   private int _barrierAttempts;
   private long _barrierCallNumber;
   private long _retryAfter;
+  private String _pilotSourceInstance;
+  private long _pilotSourceGeneration;
+  private boolean _pilotComplete;
 
   /** Construct an execution-scoped coordinator with an independent periodic tick. */
   public RecoveryControlCoordinator(RecoveryObservationProvider provider, AsyncRecoveryProgressSampler progress,
@@ -110,18 +114,25 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
   public RecoveryControlCoordinator(RecoveryObservationProvider provider, AsyncRecoveryProgressSampler progress,
                                     RecoveryResourceSampler resources, RecoveryActuator actuator, LongSupplier nanos,
                                     Runnable requestExecutionStop, IntConsumer admissionConfirmed) {
-    this(provider, progress, resources, actuator, nanos, requestExecutionStop, admissionConfirmed, true);
+    this(provider, progress, resources, actuator, nanos, requestExecutionStop, admissionConfirmed, null, true);
+  }
+
+  /** Construct an explicitly isolated actuator pilot; ordinary constructors retain the adaptive policy. */
+  public RecoveryControlCoordinator(RecoveryObservationProvider provider, AsyncRecoveryProgressSampler progress,
+                                    RecoveryResourceSampler resources, RecoveryActuator actuator, LongSupplier nanos,
+                                    Runnable requestExecutionStop, IntConsumer admissionConfirmed, CoordinatedPilotProfile pilot) {
+    this(provider, progress, resources, actuator, nanos, requestExecutionStop, admissionConfirmed, pilot, true);
   }
 
   RecoveryControlCoordinator(RecoveryObservationProvider provider, AsyncRecoveryProgressSampler progress,
                             RecoveryResourceSampler resources, RecoveryActuator actuator, LongSupplier nanos,
                             Runnable requestExecutionStop, boolean scheduled) {
-    this(provider, progress, resources, actuator, nanos, requestExecutionStop, cap -> { }, scheduled);
+    this(provider, progress, resources, actuator, nanos, requestExecutionStop, cap -> { }, null, scheduled);
   }
 
-  private RecoveryControlCoordinator(RecoveryObservationProvider provider, AsyncRecoveryProgressSampler progress,
-                                    RecoveryResourceSampler resources, RecoveryActuator actuator, LongSupplier nanos,
-                                    Runnable requestExecutionStop, IntConsumer admissionConfirmed, boolean scheduled) {
+  RecoveryControlCoordinator(RecoveryObservationProvider provider, AsyncRecoveryProgressSampler progress,
+                            RecoveryResourceSampler resources, RecoveryActuator actuator, LongSupplier nanos,
+                            Runnable requestExecutionStop, IntConsumer admissionConfirmed, CoordinatedPilotProfile pilot, boolean scheduled) {
     _provider = Objects.requireNonNull(provider);
     _progress = Objects.requireNonNull(progress);
     _resources = Objects.requireNonNull(resources);
@@ -130,6 +141,7 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
     _requestExecutionStop = Objects.requireNonNull(requestExecutionStop);
     _admissionConfirmed = Objects.requireNonNull(admissionConfirmed);
     _scheduled = scheduled;
+    _pilot = pilot;
     _actor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1), runnable -> {
       Thread thread = new Thread(runnable, "coordinated-recovery-control");
       thread.setDaemon(true);
@@ -330,6 +342,10 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
   private void begin(Start start) {
     _executionId = start.executionId();
     _settings = start.settings();
+    if (_pilot != null) {
+      _pilot.validate(_settings);
+      _quality = List.of("ACTUATOR_PILOT");
+    }
     _requested = new Limits(_settings.throttle().initialBytesPerSecond(), _settings.concurrency().initial());
     _startedNanos = _nanos.getAsLong();
     var initialTasks = _taskSlot.getAndSet(null);
@@ -380,8 +396,16 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
         if (!_settings.equals(observation.value().settings())) {
           fail("CONTROL_SETTINGS_CHANGED");
         } else {
+          if (_pilot != null) {
+            if (safety.admissionCeiling() != null && _requested.concurrency() > safety.admissionCeiling()) {
+              fail("ACTUATOR_PILOT_SAFETY_CONSTRAINT");
+              return;
+            }
+            _pilotSourceInstance = observation.value().sourceInstanceId();
+            _pilotSourceGeneration = observation.sourceGeneration();
+          }
           _initialSent = true;
-          dispatch(Coordinate.FALLBACK, _requested, "INITIAL_PROFILE", null);
+          dispatch(Coordinate.FALLBACK, _requested, _pilot == null ? "INITIAL_PROFILE" : _pilot.reason(0), null);
         }
       } else if (now - _startedNanos > STARTUP_TIMEOUT_NANOS || observation != null && observation.controlError()) {
         fail("INITIAL_OBSERVATION_UNAVAILABLE");
@@ -393,6 +417,10 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
       return;
     }
     requestBarrier(observation);
+    if (_pilot != null) {
+      tickPilot(observation, now, safety);
+      return;
+    }
     State before = _state;
     int active = active();
     int pending = _tasks == null ? 0 : _tasks.movements().size() - active;
@@ -415,6 +443,79 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
     } else if (decision.coordinate() != Coordinate.NONE && !_actionInFlight) {
       dispatch(decision.coordinate(), decision.target(), decision.reason(), _applied);
     }
+  }
+
+  private void tickPilot(RecoveryObservationProvider.CachedObservation observation, long now, Safety safety) {
+    _quality = List.of("ACTUATOR_PILOT");
+    if (observation == null || !observation.fresh(now, _settings.observation().maxSnapshotAge())
+        || observation.problem() != null && !"SOURCE_SEQUENCE_REPEATED".equals(observation.problem())) {
+      fail("ACTUATOR_PILOT_SOURCE_UNAVAILABLE");
+      return;
+    }
+    var value = observation.value();
+    if (!_settings.equals(value.settings())) {
+      fail("ACTUATOR_PILOT_SOURCE_SETTINGS_CHANGED");
+      return;
+    }
+    if (!_pilotSourceInstance.equals(value.sourceInstanceId()) || _pilotSourceGeneration != observation.sourceGeneration()) {
+      fail("ACTUATOR_PILOT_SOURCE_RESET");
+      return;
+    }
+    var quality = new ArrayList<String>();
+    quality.add("ACTUATOR_PILOT");
+    quality.addAll(value.qualityFlags());
+    _quality = List.copyOf(quality);
+    if (safety.admissionCeiling() != null && _applied.concurrency() > safety.admissionCeiling()) {
+      fail("ACTUATOR_PILOT_SAFETY_CONSTRAINT");
+      return;
+    }
+    if (_actionInFlight) {
+      _phase = Phase.EVALUATING_ACTION;
+      _lastDecisionReason = "ACTUATOR_PILOT_ACTION_IN_FLIGHT";
+      return;
+    }
+    // The cursor is derived only from a CONFIRMED action, never from dispatch.
+    long generation = _confirmedAction == null ? 0 : _confirmedAction.actionGeneration();
+    if (generation < 1 || generation > _pilot.steps().size() || _confirmedAction.confirmedElapsedNanos() == null) {
+      fail("ACTUATOR_PILOT_ACTION_UNCONFIRMED");
+      return;
+    }
+    int step = (int) generation - 1;
+    if (!_pilot.steps().get(step).equals(_applied) || !_pilot.reason(step).equals(_confirmedAction.reason())) {
+      fail("ACTUATOR_PILOT_PROFILE_MISMATCH");
+      return;
+    }
+    if (_barrier == null || _barrier.actionGeneration() != generation
+        || !_barrier.sourceInstanceId().equals(value.sourceInstanceId())
+        || !_barrier.loadSessionId().equals(value.loadSessionId()) || value.sourceElapsedNanos() < _barrier.plannedAfterElapsedNanos()) {
+      _phase = Phase.EVALUATING_ACTION;
+      _lastDecisionReason = "ACTUATOR_PILOT_AWAITING_BARRIER";
+      return;
+    }
+    long confirmed = _confirmedAction.confirmedElapsedNanos();
+    if (now < confirmed) {
+      fail("ACTUATOR_PILOT_CLOCK_REGRESSION");
+      return;
+    }
+    _phase = Phase.OBSERVING;
+    if (now - confirmed < _pilot.holdNanos()) {
+      _lastDecisionReason = "ACTUATOR_PILOT_HOLD_STEP_" + step;
+      return;
+    }
+    if (step == _pilot.steps().size() - 1) {
+      _lastDecisionReason = "ACTUATOR_PILOT_COMPLETE";
+      if (!_pilotComplete) {
+        _pilotComplete = true;
+        effect(Coordinate.NONE, generation, "ACTUATOR_PILOT_COMPLETE", null, group());
+      }
+      return;
+    }
+    Limits next = _pilot.steps().get(step + 1);
+    if (safety.admissionCeiling() != null && next.concurrency() > safety.admissionCeiling()) {
+      fail("ACTUATOR_PILOT_SAFETY_CONSTRAINT");
+      return;
+    }
+    dispatch(_pilot.coordinate(), next, _pilot.reason(step + 1), _applied);
   }
 
   private void dispatch(Coordinate coordinate, Limits target, String reason, Limits before) {
