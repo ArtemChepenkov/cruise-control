@@ -31,9 +31,11 @@ public class CoordinatedRequestCompatibilityTest {
   private static final String HASH = "9f07b50e6b5defd5e886e72e11927391979b6b33ad4e882f1643c7eebccdd586";
 
   @Test
-  public void testStrictRequestRequiresCoordinatedModeSessionAndHash() {
+  public void testStrictRequestRequiresOwnedModeSessionAndHash() {
+    assertEquals(CoordinatedSettings.Mode.FIXED, new CoordinatedSettings.CoordinatedExecutionRequest(
+        CoordinatedSettings.Mode.FIXED, "session", HASH).mode());
     assertThrows(IllegalArgumentException.class, () -> new CoordinatedSettings.CoordinatedExecutionRequest(
-        CoordinatedSettings.Mode.FIXED, "session", HASH));
+        CoordinatedSettings.Mode.STOCK, "session", HASH));
     assertThrows(IllegalArgumentException.class, () -> new CoordinatedSettings.CoordinatedExecutionRequest(
         CoordinatedSettings.Mode.COORDINATED, " ", HASH));
     assertThrows(IllegalArgumentException.class, () -> new CoordinatedSettings.CoordinatedExecutionRequest(

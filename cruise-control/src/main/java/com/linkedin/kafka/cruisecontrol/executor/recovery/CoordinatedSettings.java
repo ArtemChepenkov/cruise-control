@@ -36,7 +36,8 @@ public record CoordinatedSettings(
   /** Explicit opt-in; boolean-only requests continue to select the legacy path. */
   public record CoordinatedExecutionRequest(Mode mode, String loadSessionId, String controlHash) {
     public CoordinatedExecutionRequest {
-      require(mode == Mode.COORDINATED || mode == Mode.COORDINATED_RATE_ONLY, "explicit V2 mode must be coordinated");
+      require(mode == Mode.COORDINATED || mode == Mode.COORDINATED_RATE_ONLY || mode == Mode.FIXED,
+          "explicit V2 mode must be coordinated or fixed");
       require(loadSessionId != null && !loadSessionId.isBlank(), "load session is required");
       require(controlHash != null && controlHash.matches("[0-9a-f]{64}"), "control hash must be lowercase SHA-256");
     }

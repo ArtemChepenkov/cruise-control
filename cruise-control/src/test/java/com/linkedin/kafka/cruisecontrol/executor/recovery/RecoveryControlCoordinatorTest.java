@@ -42,6 +42,69 @@ import static org.junit.Assert.*;
 /** Independent ticks and immutable completion fences are exercised without Kafka or a wall-clock control loop. */
 public class RecoveryControlCoordinatorTest {
   @Test
+  public void testFixedInitialLimitsOwnAdmissionAndRestoreAdjusterWithoutAdaptation() throws Exception {
+    Backend backend = new Backend();
+    backend._values.put(SettingKey.flag("interBrokerMetrics"), SettingValue.local("true"));
+    try (Fixture fixture = fixedFixture(backend)) {
+      fixture._settings.validate(6);
+      assertThrows(IllegalArgumentException.class, () -> fixture._settings.validate(3));
+      fixture.start();
+      assertEquals(4, fixture._coordinator.status().applied().concurrency());
+      assertEquals(List.of(4), fixture._admissions);
+      assertEquals("false", backend._values.get(SettingKey.flag("interBrokerMetrics")).value());
+      int writes = backend._writes.get();
+      fixture.advanceFresh(30);
+      fixture.tick();
+      fixture._clock.addAndGet(TimeUnit.SECONDS.toNanos(7));
+      fixture.tick();
+      assertEquals("FIXED_LIMITS", fixture._coordinator.status().lastDecisionReason());
+      assertEquals(4, fixture._coordinator.status().applied().concurrency());
+      assertEquals(1048576L, fixture._coordinator.status().applied().rateBytesPerSecond());
+      assertEquals(writes, backend._writes.get());
+      fixture._coordinator.onSafety(new CoordinatedPolicyModel.Safety(false, true, false, 3));
+      fixture.tick();
+      assertTrue(fixture._stops.get() > 0);
+      assertEquals(Phase.STOPPING, fixture._coordinator.status().phase());
+      assertEquals(writes, backend._writes.get());
+    }
+    assertEquals("true", backend._values.get(SettingKey.flag("interBrokerMetrics")).value());
+    assertNull(backend._values.get(SettingKey.globalC()).value());
+    assertEquals("100", backend._values.get(SettingKey.broker(1, "leader.replication.throttled.rate")).value());
+  }
+
+  @Test
+  public void testFixedSafetyCeilingBeforeInitialConfirmationPreventsWrites() throws Exception {
+    try (Fixture fixture = fixedFixture(new Backend())) {
+      fixture._coordinator.onSafety(new CoordinatedPolicyModel.Safety(false, true, false, 3));
+      fixture._coordinator.publishTasks(fixture.tasks());
+      assertThrows(java.util.concurrent.ExecutionException.class,
+          () -> fixture._coordinator.start("execution", fixture._settings).get(2, TimeUnit.SECONDS));
+      assertEquals(0, fixture._backend._writes.get());
+      assertTrue(fixture._stops.get() > 0);
+    }
+  }
+
+  private static Fixture fixedFixture(Backend backend) throws Exception {
+    return new Fixture(snapshot -> new AsyncRecoveryProgressSampler.Backlog(100L, true), false,
+        backend, "execution", false, CoordinatedSettings.Mode.FIXED);
+  }
+
+  @Test
+  public void testFixedRetainsUserStopMinIsrAndOwnershipFailure() throws Exception {
+    for (int kind = 0; kind < 3; kind++) {
+      try (Fixture fixture = fixedFixture(new Backend())) {
+        fixture.start();
+        int writes = fixture._backend._writes.get();
+        fixture._coordinator.onSafety(new CoordinatedPolicyModel.Safety(kind == 0, kind != 2, kind == 1, null));
+        fixture.tick();
+        assertTrue(fixture._stops.get() > 0);
+        assertEquals(kind == 2 ? Phase.CONTROL_ERROR : Phase.STOPPING, fixture._coordinator.status().phase());
+        assertEquals(writes, fixture._backend._writes.get());
+      }
+    }
+  }
+
+  @Test
   public void testPilotHoldsEachConfirmedStepAndDoesNotResumeAdaptiveControl() throws Exception {
     try (Fixture fixture = pilotFixture()) {
       fixture.start();
@@ -781,6 +844,7 @@ public class RecoveryControlCoordinatorTest {
   private static final class Fixture implements AutoCloseable {
     private final AtomicLong _clock = new AtomicLong(TimeUnit.SECONDS.toNanos(20));
     private final AtomicInteger _stops = new AtomicInteger();
+    private final java.util.ArrayList<Integer> _admissions = new java.util.ArrayList<>();
     private final CoordinatedSettings _settings;
     private final Source _source;
     private final Backend _backend;
@@ -802,10 +866,21 @@ public class RecoveryControlCoordinatorTest {
 
     private Fixture(AsyncRecoveryProgressSampler.MeasurementSource measurement, boolean autoTick,
                     Backend backend, String executionId, boolean pilot) throws Exception {
+      this(measurement, autoTick, backend, executionId, pilot, CoordinatedSettings.Mode.COORDINATED);
+    }
+
+    private Fixture(AsyncRecoveryProgressSampler.MeasurementSource measurement, boolean autoTick,
+                    Backend backend, String executionId, boolean pilot, CoordinatedSettings.Mode mode) throws Exception {
       _backend = backend;
       _executionId = executionId;
       try (var fixture = getClass().getResourceAsStream("/coordinated-v2/protocol.json")) {
-        _settings = CoordinatedObservation.parse(new String(fixture.readAllBytes(), StandardCharsets.UTF_8)).settings();
+        var template = CoordinatedObservation.parse(new String(fixture.readAllBytes(), StandardCharsets.UTF_8)).settings();
+        var c = template.concurrency();
+        var concurrency = mode == CoordinatedSettings.Mode.FIXED
+            ? new CoordinatedSettings.Concurrency(4, 4, 4, c.step(), c.period(), c.probeWindow(), c.minProgressSamples(),
+                c.minGainRatio(), c.maxOfferedRpsChangeRatio(), c.saturationRatio(), c.saturationSamples()) : c;
+        _settings = new CoordinatedSettings(template.slo(), mode, template.throttle(), concurrency,
+            template.observation(), template.reaction(), template.progress());
       }
       _source = new Source(_settings, _clock);
       var progress = new AsyncRecoveryProgressSampler(measurement,
@@ -814,7 +889,7 @@ public class RecoveryControlCoordinatorTest {
       var actuator = new RecoveryActuator(_executionId, _backend, Duration.ofSeconds(pilot ? 10 : 1), _clock::get);
       var profile = pilot ? CoordinatedPilotProfile.parse(CoordinatedPilotProfileTest.profile(), _settings) : null;
       _coordinator = new RecoveryControlCoordinator(_source, progress, resources, actuator, _clock::get,
-          _stops::incrementAndGet, cap -> { }, profile, autoTick);
+          _stops::incrementAndGet, _admissions::add, profile, autoTick);
     }
 
     private void start() throws Exception {
@@ -922,6 +997,11 @@ public class RecoveryControlCoordinatorTest {
     private volatile boolean _rejectRestore;
     private volatile CoordinatedPolicyModel.ConfigWrites _configWrites;
     private volatile CompletableFuture<Void> _writeAck;
+
+    @Override
+    public Set<String> flagsToDisable() {
+      return _values.containsKey(SettingKey.flag("interBrokerMetrics")) ? Set.of("interBrokerMetrics") : Set.of();
+    }
 
     @Override
     public CoordinatedPolicyModel.ConfigWrites configWrites() {

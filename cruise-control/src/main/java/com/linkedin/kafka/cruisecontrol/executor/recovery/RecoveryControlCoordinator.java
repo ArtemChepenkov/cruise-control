@@ -376,7 +376,9 @@ public final class RecoveryControlCoordinator implements AutoCloseable {
     }
     long now = _nanos.getAsLong();
     Safety safety = _safety.get();
-    if (safety.stopRequested() || safety.minIsrStop()) {
+    if (safety.stopRequested() || safety.minIsrStop()
+        || _settings.mode() == CoordinatedSettings.Mode.FIXED && safety.admissionCeiling() != null
+            && _requested.concurrency() > safety.admissionCeiling()) {
       _phase = Phase.STOPPING;
       _lastDecisionReason = "SAFETY_STOP";
       _ready.completeExceptionally(new IllegalStateException("Safety stop before initial confirmation"));
