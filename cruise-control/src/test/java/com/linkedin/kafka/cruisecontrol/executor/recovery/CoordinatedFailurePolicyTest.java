@@ -32,6 +32,29 @@ public class CoordinatedFailurePolicyTest {
   private static final long MIB = 1024L * 1024;
 
   @Test
+  public void testFixedPolicyHoldsItsLimitsForHealthyBadAndStaleObservations() {
+    var h = CoordinatedPolicyHarness.pilot().mode(CoordinatedSettings.Mode.FIXED).rate(3 * MIB)
+        .freshEpoch(1, 1000, 100, 0, 0);
+    assertEquals(NONE, h.tick().coordinate());
+    assertEquals("FIXED_LIMITS", h.decision().reason());
+    h.advanceMillis(2000).freshEpoch(2, 3000, 100, 10, 10);
+    assertEquals(NONE, h.tick().coordinate());
+    h.snapshotAgeMillis(6001);
+    assertEquals(NONE, h.tick().coordinate());
+    assertEquals(3 * MIB, h.decision().target().rateBytesPerSecond());
+    assertEquals(2, h.decision().target().concurrency());
+  }
+
+  @Test
+  public void testFixedPolicyRetainsStopAndOwnershipProtection() {
+    var stopped = CoordinatedPolicyHarness.pilot().mode(CoordinatedSettings.Mode.FIXED).safetyStop(true);
+    assertEquals(CoordinatedPolicyModel.Coordinate.STOP, stopped.tick().coordinate());
+    var invalid = CoordinatedPolicyHarness.pilot().mode(CoordinatedSettings.Mode.FIXED).blocked("CONTROL_ERROR");
+    assertEquals(NONE, invalid.tick().coordinate());
+    assertEquals(CoordinatedPolicyModel.Phase.CONTROL_ERROR, invalid.state().phase());
+  }
+
+  @Test
   public void testActualAdmissionMustDrainBeforeMinimumConstraintConflict() {
     var h = CoordinatedPolicyHarness.pilot().mode(CoordinatedSettings.Mode.COORDINATED).concurrency(1)
         .activeAndPending(3, 10).freshEpoch(1, 3000, 100, 0, 0);

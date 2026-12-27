@@ -62,7 +62,8 @@ public final class CoordinatedRecoveryPolicy {
       return next.hold("STOPPING", state.phase());
     }
     if (input.settings().mode() != CoordinatedSettings.Mode.COORDINATED
-        && input.settings().mode() != CoordinatedSettings.Mode.COORDINATED_RATE_ONLY) {
+        && input.settings().mode() != CoordinatedSettings.Mode.COORDINATED_RATE_ONLY
+        && input.settings().mode() != CoordinatedSettings.Mode.FIXED) {
       return next.hold("NON_COORDINATED_MODE", Phase.OBSERVING);
     }
     if (state.phase() == Phase.CONTROL_ERROR || !input.safety().ownershipValid() || input.applied() == null
@@ -73,6 +74,17 @@ public final class CoordinatedRecoveryPolicy {
     if (action != null && (action.status() == ActionStatus.PARTIAL || action.status() == ActionStatus.FAILED)) {
       next._flags.add("ACTION_PARTIALLY_APPLIED");
       return next.hold("ACTION_NOT_CONFIRMED", Phase.CONTROL_ERROR);
+    }
+    if (input.settings().mode() == CoordinatedSettings.Mode.FIXED) {
+      if (input.observation() != null && input.observation().value() != null
+          && !input.settings().equals(input.observation().value().settings())) {
+        return next.hold("CONTROL_SETTINGS_CHANGED", Phase.CONTROL_ERROR);
+      }
+      if (input.safety().admissionCeiling() != null && input.applied().concurrency() > input.safety().admissionCeiling()) {
+        return next.result(Coordinate.STOP, next.limits(), "FIXED_SAFETY_ADMISSION_STOP", Phase.STOPPING);
+      }
+      return input.actionInFlight() ? next.hold("ACTION_IN_FLIGHT", Phase.EVALUATING_ACTION)
+          : next.hold("FIXED_LIMITS", Phase.TRACKING);
     }
     next.independentEvidence();
     if (input.safety().admissionCeiling() != null && input.applied().concurrency() > input.safety().admissionCeiling()) {

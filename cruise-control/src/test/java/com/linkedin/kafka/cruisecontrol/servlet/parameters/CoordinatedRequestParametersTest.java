@@ -31,7 +31,7 @@ public class CoordinatedRequestParametersTest {
 
   @Test
   public void testExplicitModesParseAsOneSessionAndHashBoundRequest() {
-    for (String mode : new String[] {"COORDINATED", "COORDINATED_RATE_ONLY"}) {
+    for (String mode : new String[] {"COORDINATED", "COORDINATED_RATE_ONLY", "FIXED"}) {
       var request = ParameterUtils.coordinatedExecutionRequest(context(tuple(mode)));
       assertEquals(CoordinatedSettings.Mode.valueOf(mode), request.mode());
       assertEquals("load-session-1", request.loadSessionId());
@@ -59,7 +59,7 @@ public class CoordinatedRequestParametersTest {
 
   @Test
   public void testRejectsUnsupportedModesBlankSessionsAndMalformedHashes() {
-    for (String mode : new String[] {"FIXED", "STOCK", "LEGACY_AIMD", "coordinated", ""}) {
+    for (String mode : new String[] {"STOCK", "LEGACY_AIMD", "coordinated", ""}) {
       assertThrows(UserRequestException.class, () -> ParameterUtils.coordinatedExecutionRequest(context(tuple(mode))));
     }
     for (String[] invalid : new String[][] {{"recovery_control_session", " "},

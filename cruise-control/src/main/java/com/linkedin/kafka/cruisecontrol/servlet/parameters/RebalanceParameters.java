@@ -57,7 +57,7 @@ import static com.linkedin.kafka.cruisecontrol.servlet.parameters.ParameterUtils
  *    &amp;rebalance_disk=[true/false]&amp;review_id=[id]&amp;get_response_schema=[true/false]
  *    &amp;replication_throttle=[bytes_per_second]&amp;reason=[reason-for-request]
  *    &amp;recovery_control=[true/false]
- *    &amp;recovery_control_mode=[COORDINATED/COORDINATED_RATE_ONLY]&amp;recovery_control_session=[load-session]
+ *    &amp;recovery_control_mode=[COORDINATED/COORDINATED_RATE_ONLY/FIXED]&amp;recovery_control_session=[load-session]
  *    &amp;recovery_control_config_sha256=[lowercase-sha256]
  *    &amp;execution_progress_check_interval_ms=[interval_in_ms]&amp;stop_ongoing_execution=[true/false]&amp;fast_mode=[true/false]
  *    &amp;doAs=[user]
